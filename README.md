@@ -47,9 +47,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.1.0.tgz
+npm pack                       # → openclaw-psyche-flow-0.1.1.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.1.0.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.1.1.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```

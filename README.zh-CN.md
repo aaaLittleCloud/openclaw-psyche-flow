@@ -6,7 +6,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 状态」——一份每轮动态更新的情绪分布、困倦感、分类日程与 cron 随机事件，由 agent 用模型工具
 自主维护。
 
-> 当前版本：0.1.0。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（80 个）。
+> 当前版本：0.1.1。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（80 个）。
 > 人格用 OpenClaw 自带的 `SOUL.md` 维护，长期记忆交给内置 memory-core，本插件不重复实现。
 
 ---
@@ -58,9 +58,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成�
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.1.0.tgz
+npm pack                       # → openclaw-psyche-flow-0.1.1.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.1.0.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.1.1.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
