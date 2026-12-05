@@ -53,10 +53,11 @@ export function advanceSessionState(
   now: number,
   timezone: string,
 ): SessionState {
+  void config; // scheduleTypes 已会话化（state.scheduleTypes），config 保留签名兼容、暂不参与推进
   const prevUpdatedAt = Number.isFinite(state.updatedAt) ? state.updatedAt : now;
 
   const advM = advanceEmotions(state.emotionCategories, state.emotions, state.updatedAt, now);
-  const advE = advanceSleepiness(state, state.sleepinessCfg, scheduleItems, now, timezone, config.scheduleTypes);
+  const advE = advanceSleepiness(state, state.sleepinessCfg, scheduleItems, now, timezone, state.scheduleTypes);
 
   let next: SessionState = {
     ...state,
@@ -66,7 +67,7 @@ export function advanceSessionState(
     sleepinessAt: advE.sleepinessAt,
   };
 
-  next = applyActivityEmotionDrift(next, now, prevUpdatedAt, scheduleItems, config.scheduleTypes, timezone);
+  next = applyActivityEmotionDrift(next, now, prevUpdatedAt, scheduleItems, state.scheduleTypes, timezone);
 
   // 随机事件：会话级开关与列表（对齐原版 rollView，覆盖全局 config 的模板值）
   next = rollDailyEvents(

@@ -17,8 +17,8 @@ into context and maintained by the agent through model tools.
 | System | What it models | What happens |
 | --- | --- | --- |
 | Emotion distribution | 8 emotions (joy/sadness/anger/calm/fear/disgust/surprise/contempt) that always sum to 1 | non-calm emotions decay back to their baseline by half-life; a background model call proposes a new distribution each turn, blended 6:4 with the current one (confidence gate + debounce) |
-| Sleepiness | 0–100, calm baseline 25 | rises/falls with the current schedule type, drains per reply character, converges to baseline when idle; injected as a 10-level soft guidance (tone only, never truncates) |
-| Classified schedule | 7 activity types (sleep/rest/work/sport/social/leisure/normal) | an in-progress activity slowly drifts emotion toward its bias and adjusts sleepiness |
+| Sleepiness | 0–100, starts at 0 | rises with work-like activities, falls only during sleep/rest, drains per reply character, and slowly rises while idle (`idlePerHour`, default +2/h); injected as a 10-level soft guidance (tone only, never truncates) |
+| Classified schedule | 7 activity types (sleep/rest/work/sport/social/leisure/normal), each with a per-session editable hourly sleepiness rate | sleep/rest recover (negative rate), the rest accumulate (positive rate); an in-progress activity drifts emotion toward its bias and adjusts sleepiness |
 | Cron random events | 5-field cron + probability roll | supports exclusive groups, cooldown and effect duration; can shift emotion and sleepiness |
 | Whitelist gate | fail-closed | only whitelisted agents get the injection and tools |
 
@@ -34,7 +34,7 @@ Requires Node.js ≥ 24.16.0 (< 25) or ≥ 26.1.0, and OpenClaw ≥ 2026.11.5.
 ### 2.1 Users (published package)
 
 ```bash
-openclaw plugins install npm:psyche-flow --accept-capabilities
+openclaw plugins install npm:openclaw-psyche-flow --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```
@@ -43,7 +43,7 @@ Two things to note:
 
 - The `npm:` prefix is required — OpenClaw searches ClawHub by default, and only `npm:` selects
   the npm registry.
-- Do **not** `npm install psyche-flow` directly: that drops it into the current directory as a
+- Do **not** `npm install openclaw-psyche-flow` directly: that drops it into the current directory as a
   plain dependency and does not link it to your OpenClaw install.
 
 ### 2.2 Developers (from source)
@@ -54,9 +54,9 @@ Two things to note:
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → psyche-flow-0.1.0.tgz
+npm pack                       # → openclaw-psyche-flow-0.1.0.tgz
 
-openclaw plugins install npm-pack:./psyche-flow-0.1.0.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.1.0.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
@@ -134,6 +134,8 @@ The plugin relies on two hooks; OpenClaw denies them by default, so you must opt
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `sleepinessCfg.drainPerReplyChar` | `0.01` | sleepiness gained per reply character |
+| `sleepinessCfg.idlePerHour` | `2` | sleepiness gained per hour while idle (0–20) |
+| `scheduleTypes[]` | 7 defaults | per-hour sleepiness rate per activity type (sleep/rest negative, others positive; editable per session) |
 | `randomEventsEnabled` | `true` | master switch for cron random events |
 
 `randomEvents` entries support `cron` (5 fields: minute/hour/weekday/date/month), `probability`,
@@ -152,7 +154,7 @@ to use them in conversation):
 | --- | --- |
 | `psyche_schedule_set` / `psyche_schedule_query` | maintain/query the classified schedule (weekly or one-off) |
 | `psyche_event_set` / `psyche_event_query` | maintain/query cron random events (groups, cooldown, deltas) |
-| `psyche_config_set` / `psyche_config_query` | change/view safe config (timezone, budget, emotions, sleepiness, events) |
+| `psyche_config_set` / `psyche_config_query` | change/view safe config (timezone, budget, emotions, sleepiness, events, per-session schedule-type rates) |
 
 The whitelist is the one thing the tools can never change.
 

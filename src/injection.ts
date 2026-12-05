@@ -129,9 +129,9 @@ export function renderInjection(
     items,
     to,
     zone,
-    config.scheduleTypes,
+    state.scheduleTypes,
   );
-  const typeNames = Object.fromEntries(config.scheduleTypes.map((d) => [d.id, d.name]));
+  const typeNames = Object.fromEntries(state.scheduleTypes.map((d) => [d.id, d.name]));
 
   const t = timeInZone(roundTime(to, config.refreshMinutes), zone);
   const timeLabel = `现在是 ${t.weekdayName} ${t.hhmm}（${zone}）。`;

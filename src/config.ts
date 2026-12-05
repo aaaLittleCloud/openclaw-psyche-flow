@@ -56,7 +56,7 @@ export const DEFAULTS = deepFreeze({
       { id: 'contempt', name: '轻蔑', halfLifeHours: 4, baseline: 0.01 },
     ] as EmotionCategory[],
   },
-  sleepinessCfg: { drainPerReplyChar: 0.01 } as SleepinessCfg,
+  sleepinessCfg: { drainPerReplyChar: 0.01, idlePerHour: 2 } as SleepinessCfg,
   scheduleTypes: [
     {
       id: 'sleep', name: '睡眠', sleepinessPerHour: -12,
@@ -129,7 +129,7 @@ const VALID_TYPES: ScheduleType[] = ['normal', 'sleep', 'rest', 'work', 'sport',
  * 清洗日程类型数组：按 id 清洗（未知丢弃、缺 id 补默认、保持默认顺序）；
  * sleepinessPerHour 钳 −20..+20；emotionBias 仅保留 8 类情绪键、每值钳 0..1，空/非法 → null。
  */
-function sanitizeScheduleTypes(raw: unknown): ScheduleTypeDef[] {
+export function sanitizeScheduleTypes(raw: unknown): ScheduleTypeDef[] {
   const defaults = deepClone(DEFAULTS.scheduleTypes);
   const seen = new Set<string>();
   const out: ScheduleTypeDef[] = [];

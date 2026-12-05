@@ -1,10 +1,10 @@
 /**
- * openclaw-psyche-flow — 困倦感模型（移植自 DSH 版 lib/energy.mjs，UNIFIED-SLEEPINESS §1/§2）。
+ * openclaw-psyche-flow — 困倦感模型（移植自 DSH 版 lib/energy.mjs，UNIFIED-SLEEPINESS §1/§2 修订版）。
  *
- * 单一变量 sleepiness（0=完全清醒，100=困到极限）；无"精力⇄困倦感"倒置。
- * 活动期间按日程类型的 sleepinessPerHour 每小时增减（睡眠/休息降低，工作/运动升高）；
- * 无活动或 normal 时向清醒常态 RESTING_SLEEPINESS=25 收敛 10%/小时；回复按字数增加困倦感。
- * 纯函数：advanceSleepiness 返回 {sleepiness, sleepinessAt}，drainForReply 返回新值，均不修改入参。
+ * 单一变量 sleepiness（0=完全清醒，100=困到极限），只增不减（仅睡眠/休息降低）：
+ * 活动期间按日程类型的 sleepinessPerHour 增减（睡眠/休息降低，工作/运动等升高）；
+ * 无活动或 normal 时按 idlePerHour 缓慢增加（默认 +2/小时）；回复按字数增加困倦感。
+ * 无收敛项。纯函数：advanceSleepiness 返回 {sleepiness, sleepinessAt}，drainForReply 返回新值。
  */
 import { clamp } from './utils.js';
 import { currentActivity, type ScheduleType } from './schedule.js';
@@ -16,12 +16,10 @@ function num(v: unknown, def: number, min: number, max: number): number {
   return clamp(n, min, max);
 }
 
-/** 清醒常态（收敛目标，固定常量：默认 25 = 清醒）。 */
-export const RESTING_SLEEPINESS = 25;
-
 /** 困倦感配置。 */
 export interface SleepinessCfg {
   drainPerReplyChar: number;
+  idlePerHour: number;
 }
 
 /** 日程类型定义（每时困倦变化率 + 情绪偏向）。 */
@@ -33,12 +31,14 @@ export interface ScheduleTypeDef {
 }
 
 /**
- * 清洗困倦感配置：{drainPerReplyChar 0..1 默认 0.01}（正向 = 更困：回复每字 + 该值）。
+ * 清洗困倦感配置：{drainPerReplyChar 0..1 默认 0.01（回复每字 + 该值，正向更困）,
+ * idlePerHour 0..20 默认 2（无活动/普通时段每小时增加量）}。
  */
 export function sanitizeSleepinessCfg(raw: unknown): SleepinessCfg {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
   return {
     drainPerReplyChar: num(r.drainPerReplyChar, 0.01, 0, 1),
+    idlePerHour: num(r.idlePerHour, 2, 0, 20),
   };
 }
 
@@ -60,9 +60,9 @@ export interface SleepinessStateLike {
 }
 
 /**
- * 推进困倦感：Δt=(now-sleepinessAt)/3600e3 小时内，
- * 当前活动为 non-normal 且能找到类型定义 → v += sleepinessPerHour·Δt；
- * 无活动或 normal → 向 25 收敛 10%/小时（v+=(25-v)·0.1·Δt）；clamp 0..100。
+ * 推进困倦感（只增不减，仅睡眠/休息降低）：Δt=(now-sleepinessAt)/3600e3 小时内，
+ * 当前活动为 non-normal 且在 scheduleTypes 中 → v += sleepinessPerHour·Δt（未配置 → 0）；
+ * 无活动或 normal → v += cfg.idlePerHour·Δt（缓慢增加）；clamp 0..100，无收敛项。
  */
 export function advanceSleepiness(
   state: SleepinessStateLike,
@@ -72,12 +72,12 @@ export function advanceSleepiness(
   timezone: unknown,
   scheduleTypes?: ScheduleTypeDef[],
 ): { sleepiness: number; sleepinessAt: number } {
-  void cfg; // 与 DSH 同签名：cfg 由 drainForReply 消费，这里仅为兼容保留。
+  const c = sanitizeSleepinessCfg(cfg);
   const st = (state && typeof state === 'object' && !Array.isArray(state)) ? state as Record<string, unknown> : {};
   const to = Number.isFinite(now as number) ? Number(now) : Date.now();
   const from = Number.isFinite(st.sleepinessAt as number) ? Number(st.sleepinessAt) : to;
   const nextAt = to > from ? to : from;
-  let v = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : RESTING_SLEEPINESS;
+  let v = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : 0;
   if (to > from) {
     const dt = (to - from) / 3600e3;
     const ca = currentActivity(scheduleItems, to, timezone);
@@ -91,9 +91,9 @@ export function advanceSleepiness(
         const rate = DEFAULT_SLEEPINESS_PER_HOUR[ca.item.type];
         if (Number.isFinite(rate)) v += clamp(rate, -20, 20) * dt;
       }
-      // 未配置类型 → rate 0，无增减、无收敛
+      // 未配置类型 → rate 0，不增不减
     } else {
-      v += (RESTING_SLEEPINESS - v) * 0.1 * dt;
+      v += c.idlePerHour * dt;
     }
     v = clamp(v, 0, 100);
   }
@@ -105,7 +105,7 @@ export function drainForReply(state: SleepinessStateLike, cfg: unknown, textLeng
   const c = sanitizeSleepinessCfg(cfg);
   const st = (state && typeof state === 'object' && !Array.isArray(state)) ? state as Record<string, unknown> : {};
   const len = Number.isFinite(textLength as number) ? Math.max(0, Number(textLength)) : 0;
-  const v = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : RESTING_SLEEPINESS;
+  const v = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : 0;
   return clamp(v + len * c.drainPerReplyChar, 0, 100);
 }
 

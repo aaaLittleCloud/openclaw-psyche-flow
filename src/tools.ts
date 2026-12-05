@@ -10,8 +10,9 @@ import { applySchedule, formatScheduleText, validateEntry } from './schedule.js'
 import {
   sanitizeEvents, validateEventGroups, parseCron, type RandomEvent,
 } from './events.js';
-import { resolveConfig, type ResolvedConfig } from './config.js';
+import { resolveConfig, sanitizeScheduleTypes, type ResolvedConfig } from './config.js';
 import type { SessionState } from './types.js';
+import type { ScheduleTypeDef } from './energy.js';
 import type { SessionStateStore } from './state-store.js';
 import { authorizeTool, type AgentContextLike } from './whitelist.js';
 
@@ -52,6 +53,21 @@ export interface AnyTool {
 
 function describeEvent(ev: RandomEvent): string {
   return `${ev.name}（cron ${ev.cron}，概率 ${Math.round(ev.probability * 100)}%，持续 ${ev.durationMinutes} 分钟）`;
+}
+
+/** 按 id 增量合并 scheduleTypes（保留现有会话级速率，覆盖传入项），再统一清洗。 */
+function mergeScheduleTypes(current: ScheduleTypeDef[], incoming: unknown): ScheduleTypeDef[] {
+  if (!Array.isArray(incoming)) return current;
+  const merged = current.map((t) => ({ ...t })) as Array<Record<string, unknown>>;
+  for (const item of incoming as Array<Record<string, unknown>>) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (id === '') continue;
+    const idx = merged.findIndex((t) => t.id === id);
+    if (idx === -1) merged.push({ ...item });
+    else merged[idx] = { ...merged[idx], ...item };
+  }
+  return sanitizeScheduleTypes(merged);
 }
 
 interface ValidateEventEntryResult {
@@ -439,14 +455,15 @@ export function createTools(deps: ToolDeps): AnyTool[] {
   /* ---------------------------- psyche_config_set */
   const configSet: AnyTool = {
     name: 'psyche_config_set',
-    description: '修改自己的心理状态全局设置（仅限安全字段）。可修改：时区、注入预算、随机事件开关与列表（新会话模板）、情绪自动更新（开关/混合比/置信度门槛）与每类情绪保持时长（新会话模板）、困倦参数（新会话模板）。会话白名单只能由用户自己在 openclaw.json 管理，本工具不能修改。',
+    description: '修改自己的心理状态全局设置（仅限安全字段）。可修改：时区、注入预算、随机事件开关与列表（新会话模板）、情绪自动更新（开关/混合比/置信度门槛）与每类情绪保持时长（新会话模板）、困倦感速率模板（drainPerReplyChar 每字消耗速率、idlePerHour 空闲每小时增长速率 0..20）（新会话模板）、日程类型速率 scheduleTypes（按类型 id 配置每时困倦增减与情绪偏向）。scheduleTypes 默认（scope=session）只改当前会话自己的速率；scope=template 才写入全局模板（作为新会话默认值）。会话白名单只能由用户自己在 openclaw.json 管理，本工具不能修改。',
     parameters: {
       type: 'object',
       properties: {
+        scope: { type: 'string', enum: ['session', 'template'], description: 'session=写入当前会话自己的设置（默认）；template=写入全局模板（仅作为新会话默认值）' },
         patch: {
           type: 'object',
           additionalProperties: true,
-          description: '要修改的配置字段（timezone/budgetChars/refreshMinutes/randomEventsEnabled/randomEvents/emotions/sleepinessCfg；未知键会被忽略并在结果中提示）',
+          description: '要修改的配置字段（timezone/budgetChars/refreshMinutes/randomEventsEnabled/randomEvents/emotions/sleepinessCfg/scheduleTypes；scheduleTypes=日程类型速率数组，每项 {id, sleepinessPerHour(-20..20, 负向=恢复/正向=更困), emotionBias?}，按 id 增量合并；未知键会被忽略并在结果中提示）',
         },
       },
       required: ['patch'],
@@ -459,7 +476,9 @@ export function createTools(deps: ToolDeps): AnyTool[] {
         if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
           return fail('patch 必须是对象');
         }
+        const scope = params.scope === 'template' ? 'template' : 'session';
         const allowed = ['timezone', 'budgetChars', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'scheduleTypes'];
+        const sessionScopedKeys = ['scheduleTypes'];
         const filtered: Record<string, unknown> = {};
         const ignored: string[] = [];
         for (const key of Object.keys(patch as Record<string, unknown>)) {
@@ -469,9 +488,38 @@ export function createTools(deps: ToolDeps): AnyTool[] {
         if (Object.keys(filtered).length === 0) {
           return fail(ignored.length > 0 ? `没有可修改的字段（未知键：${ignored.join('、')}）` : 'patch 不能为空');
         }
-        const next = resolveConfig({ ...cfg, ...filtered });
-        setConfig(next);
-        return ok(`已更新配置：${Object.keys(filtered).join('、')}${ignored.length > 0 ? `；已忽略未知键：${ignored.join('、')}` : ''}`);
+
+        const globalPatch: Record<string, unknown> = {};
+        const sessionPatch: Record<string, unknown> = {};
+        for (const key of Object.keys(filtered)) {
+          if (sessionScopedKeys.includes(key)) sessionPatch[key] = filtered[key];
+          else globalPatch[key] = filtered[key];
+        }
+
+        const changed: string[] = [];
+        if (Object.keys(globalPatch).length > 0) {
+          const next = resolveConfig({ ...cfg, ...globalPatch });
+          setConfig(next);
+          changed.push(...Object.keys(globalPatch));
+        }
+        if (Object.keys(sessionPatch).length > 0) {
+          if (scope === 'template') {
+            const next = resolveConfig({ ...cfg, ...sessionPatch });
+            setConfig(next);
+            changed.push(...Object.keys(sessionPatch));
+          } else {
+            const session = await sessionFor(params as unknown as AgentContextLike);
+            if (!session) return fail('无法确定当前会话，请稍后重试');
+            if (sessionPatch.scheduleTypes !== undefined) {
+              session.state.scheduleTypes = mergeScheduleTypes(session.state.scheduleTypes, sessionPatch.scheduleTypes);
+            }
+            session.state.updatedAt = Date.now();
+            await store.set(session.sessionKey, session.state);
+            changed.push(...Object.keys(sessionPatch));
+          }
+        }
+
+        return ok(`已更新配置：${changed.join('、')}${ignored.length > 0 ? `；已忽略未知键：${ignored.join('、')}` : ''}`);
       } catch (error) {
         return fail(`配置无效：${(error as Error)?.message ?? String(error)}`);
       }
@@ -481,14 +529,17 @@ export function createTools(deps: ToolDeps): AnyTool[] {
   /* ---------------------------- psyche_config_query */
   const configQuery: AnyTool = {
     name: 'psyche_config_query',
-    description: '查看自己当前的心理状态设置摘要：情绪自动更新（开关与混合比）、困倦参数、随机事件开关与数量、白名单状态等。',
+    description: '查看自己当前的心理状态设置摘要：情绪自动更新（开关与混合比）、困倦参数与七类日程速率、随机事件开关与数量、白名单状态等。',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
-    async execute(_toolCallId, _params) {
+    async execute(_toolCallId, params) {
       try {
         const cfg = getConfig();
+        const session = await sessionFor(params as unknown as AgentContextLike);
+        const types = session ? session.state.scheduleTypes : cfg.scheduleTypes;
         const lines = [
           `情绪自动更新：${cfg.emotions.updateEnabled ? '开启' : '关闭'}，混合比 ${Math.round(cfg.emotions.blend * 100)}%`,
-          `困倦感：回复每字 +${cfg.sleepinessCfg.drainPerReplyChar} 困倦感（模板，恒定清醒基线 25）`,
+          `困倦感：回复每字 +${cfg.sleepinessCfg.drainPerReplyChar}、空闲每小时 +${cfg.sleepinessCfg.idlePerHour}（模板，只增不减）`,
+          `日程速率（正向=更困、负向=恢复）：${types.map((t) => `${t.name} ${t.sleepinessPerHour >= 0 ? '+' : ''}${t.sleepinessPerHour}`).join('、')}`,
           `随机事件：${cfg.randomEventsEnabled ? '开启' : '关闭'}，共 ${cfg.randomEvents.length} 个`,
         ];
         const wl = cfg.allSessions ? '全部会话' : `${cfg.whitelist.length} 个会话`;

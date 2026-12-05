@@ -16,8 +16,8 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 | 系统 | 建模什么 | 发生了什么 |
 | --- | --- | --- |
 | 情绪分布 | 8 类情绪（愉悦/悲伤/愤怒/平静/恐惧/厌恶/惊讶/轻蔑），和恒为 1 | 非平静情绪按半衰期回归基线；后台模型每轮提出新分布，与当前 6:4 混合（带置信度门槛与防抖） |
-| 困倦感 | 0–100，清醒基线 25 | 随当前日程类型增减、按回复字数消耗、空闲收敛；注入为 10 档软引导（只影响语气，不截断输出） |
-| 分类日程 | 7 类活动（睡眠/休息/工作/运动/社交/娱乐/其他） | 进行中的活动让情绪向对应偏向缓慢漂移，并调整困倦感 |
+| 困倦感 | 0–100，初始 0 | 工作/运动等活动升高、仅睡眠/休息降低，回复每字增加、空闲按 idlePerHour 缓慢升高（默认 +2/小时）；注入为 10 档软引导（只影响语气，不截断输出） |
+| 分类日程 | 7 类活动（睡眠/休息/工作/运动/社交/娱乐/其他），每类每小时困倦速率可按会话编辑 | 睡眠/休息负向恢复、其余正向增加；进行中的活动让情绪向对应偏向漂移并调整困倦感 |
 | cron 随机事件 | 5 字段 cron + 概率掷骰 | 支持互斥组、冷却与效果时长，可增减情绪与困倦感 |
 | 白名单门控 | fail-closed | 仅白名单 agent 被注入并暴露工具 |
 
@@ -45,7 +45,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 ### 方式一：用户（已发布包）
 
 ```bash
-openclaw plugins install npm:psyche-flow --accept-capabilities
+openclaw plugins install npm:openclaw-psyche-flow --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成功
 ```
@@ -53,7 +53,7 @@ openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成�
 两个坑：
 
 1. 命令里的 **`npm:` 前缀不能省**（默认会去 ClawHub 找）。
-2. 不要用 `npm install psyche-flow` 直接装——那不会关联到你的 OpenClaw。
+2. 不要用 `npm install openclaw-psyche-flow` 直接装——那不会关联到你的 OpenClaw。
 
 ### 方式二：开发者（从源码）
 
@@ -63,9 +63,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成�
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → psyche-flow-0.1.0.tgz
+npm pack                       # → openclaw-psyche-flow-0.1.0.tgz
 
-openclaw plugins install npm-pack:./psyche-flow-0.1.0.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.1.0.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
@@ -120,7 +120,7 @@ openclaw plugins uninstall psyche-flow --force
 | --- | --- |
 | `psyche_schedule_set` / `psyche_schedule_query` | 维护/查询分类日程（每周循环或单次日期） |
 | `psyche_event_set` / `psyche_event_query` | 维护/查询 cron 随机事件（互斥组、冷却、情绪/困倦增减） |
-| `psyche_config_set` / `psyche_config_query` | 修改/查看安全配置（时区、预算、情绪更新、困倦、随机事件） |
+| `psyche_config_set` / `psyche_config_query` | 修改/查看安全配置（时区、预算、情绪更新、困倦、随机事件、按会话的七类日程速率） |
 
 白名单是唯一工具改不了的东西。
 
@@ -138,6 +138,8 @@ openclaw plugins uninstall psyche-flow --force
 | `emotions.blend` | `0.6` | 情绪混合比（模型:当前） |
 | `emotions.minConfidence` | `50` | 模型情绪更新的置信度门槛（0–100） |
 | `sleepinessCfg.drainPerReplyChar` | `0.01` | 每回复一个字消耗的困倦感 |
+| `sleepinessCfg.idlePerHour` | `2` | 空闲每小时增加的困倦感（0–20） |
+| `scheduleTypes` | 7 类默认 | 七类日程每小时困倦速率（睡眠/休息负向恢复，其余正向增加；按会话可编辑） |
 | `randomEventsEnabled` | `true` | 随机事件总开关 |
 
 ---

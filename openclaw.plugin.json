@@ -85,7 +85,8 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.01 }
+          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.01 },
+          "idlePerHour": { "type": "number", "minimum": 0, "maximum": 20, "default": 2 }
         }
       },
       "randomEventsEnabled": { "type": "boolean", "default": true },
@@ -114,13 +115,23 @@
       "scheduleTypes": {
         "type": "array",
         "maxItems": 7,
+        "description": "七类日程的每小时困倦速率与情绪偏向（睡眠/休息负向恢复，工作/运动/社交/娱乐/其他正向增加）。",
+        "default": [
+          { "id": "sleep", "name": "睡眠", "sleepinessPerHour": -12, "emotionBias": { "calm": 0.85, "joy": 0.02, "surprise": 0.02, "sadness": 0.02, "anger": 0.01, "fear": 0.01, "disgust": 0.01, "contempt": 0.01 } },
+          { "id": "rest", "name": "休息", "sleepinessPerHour": -6, "emotionBias": { "calm": 0.9, "joy": 0.04, "surprise": 0.02, "sadness": 0.01, "anger": 0.01, "fear": 0.01, "disgust": 0.005, "contempt": 0.005 } },
+          { "id": "work", "name": "工作", "sleepinessPerHour": 6, "emotionBias": { "calm": 0.55, "joy": 0.08, "anger": 0.08, "fear": 0.1, "surprise": 0.06, "sadness": 0.05, "disgust": 0.04, "contempt": 0.04 } },
+          { "id": "sport", "name": "运动", "sleepinessPerHour": 8, "emotionBias": { "joy": 0.5, "calm": 0.35, "surprise": 0.05, "sadness": 0.02, "anger": 0.02, "fear": 0.02, "disgust": 0.02, "contempt": 0.02 } },
+          { "id": "social", "name": "社交", "sleepinessPerHour": 3, "emotionBias": { "joy": 0.45, "calm": 0.4, "surprise": 0.06, "sadness": 0.03, "anger": 0.02, "fear": 0.02, "disgust": 0.01, "contempt": 0.01 } },
+          { "id": "leisure", "name": "娱乐", "sleepinessPerHour": 2, "emotionBias": { "joy": 0.5, "calm": 0.38, "surprise": 0.05, "sadness": 0.02, "anger": 0.02, "fear": 0.01, "disgust": 0.01, "contempt": 0.01 } },
+          { "id": "normal", "name": "其他", "sleepinessPerHour": 0 }
+        ],
         "items": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "id": { "type": "string" },
+            "id": { "type": "string", "enum": ["normal", "sleep", "rest", "work", "sport", "social", "leisure"] },
             "name": { "type": "string" },
-            "sleepinessPerHour": { "type": "number", "minimum": -20, "maximum": 20 },
+            "sleepinessPerHour": { "type": "number", "minimum": -20, "maximum": 20, "description": "每小时困倦变化（负向=恢复，正向=更困）" },
             "emotionBias": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } }
           },
           "required": ["id"]

@@ -11,7 +11,7 @@ import { DEFAULT_EMOTIONS, normalizeEmotions, sanitizeEmotionConfig } from './em
 import { sanitizeSleepinessCfg } from './energy.js';
 import { sanitizeScheduleItems } from './schedule.js';
 import { sanitizeEvents } from './events.js';
-import { DEFAULTS } from './config.js';
+import { DEFAULTS, sanitizeScheduleTypes } from './config.js';
 import type { SessionState, RandomEvent, ActiveEffect, MoodHistoryEntry } from './types.js';
 import type { EmotionMap } from './emotions.js';
 import type { SleepinessCfg } from './energy.js';
@@ -19,8 +19,8 @@ import type { SleepinessCfg } from './energy.js';
 /** 会话态文件版本号（恒 1）。 */
 export const STATE_VERSION = 1 as const;
 
-/** 清醒基线（与 energy.ts 的 RESTING_SLEEPINESS 保持一致，避免反向依赖）。 */
-const DEFAULT_SLEEPINESS = 25;
+/** 初始困倦值（0=完全清醒；与 energy.ts 只增不减模型一致）。 */
+const DEFAULT_SLEEPINESS = 0;
 
 /**
  * 默认会话状态工厂（updatedAt/sleepinessAt 取同一时刻；情绪 = 基线分布）。
@@ -33,7 +33,7 @@ export function defaultSessionState(sessionId: unknown): SessionState {
     updatedAt: now,
     sleepiness: DEFAULT_SLEEPINESS,
     sleepinessAt: now,
-    sleepinessCfg: { drainPerReplyChar: 0.01 },
+    sleepinessCfg: { drainPerReplyChar: 0.01, idlePerHour: 2 },
     emotions: DEFAULT_EMOTIONS(),
     emotionCategories: sanitizeEmotionConfig(null).categories,
     lastMoodUpdate: { at: 0, reason: '' },
@@ -42,6 +42,7 @@ export function defaultSessionState(sessionId: unknown): SessionState {
     eventLastHit: {},
     eventLastMinute: {},
     scheduleItems: [],
+    scheduleTypes: deepClone(DEFAULTS.scheduleTypes),
     randomEvents: deepClone(DEFAULTS.randomEvents),
     randomEventsEnabled: true,
     injectionEnabled: true,
@@ -150,6 +151,7 @@ export function sanitizeSessionState(raw: unknown): SessionState {
     eventLastHit,
     eventLastMinute,
     scheduleItems: sanitizeScheduleItems(r.scheduleItems),
+    scheduleTypes: sanitizeScheduleTypes(r.scheduleTypes),
     randomEvents,
     randomEventsEnabled: typeof r.randomEventsEnabled === 'boolean' ? r.randomEventsEnabled : fallback.randomEventsEnabled,
     injectionEnabled: typeof r.injectionEnabled === 'boolean' ? r.injectionEnabled : fallback.injectionEnabled,

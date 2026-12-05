@@ -1,5 +1,5 @@
 {
-  "name": "psyche-flow",
+  "name": "openclaw-psyche-flow",
   "version": "0.1.0",
   "type": "module",
   "description": "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a classified schedule and cron random events, injected per turn and maintained through model tools.",

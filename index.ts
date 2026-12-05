@@ -120,7 +120,7 @@ export default definePluginEntry({
                 merged,
                 now,
                 config.timezone,
-                config.scheduleTypes,
+                state.scheduleTypes,
               );
               state.sleepiness = advE.sleepiness;
               state.sleepinessAt = advE.sleepinessAt;

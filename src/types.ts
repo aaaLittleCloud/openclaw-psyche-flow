@@ -4,7 +4,7 @@
  * 会话态为 openKeyedStoreV2 中 session:<sessionKey> 的值，经 sanitizeSessionState 形状校验。
  */
 import type { EmotionMap, EmotionCategory } from './emotions.js';
-import type { SleepinessCfg } from './energy.js';
+import type { SleepinessCfg, ScheduleTypeDef } from './energy.js';
 import type { ScheduleItem } from './schedule.js';
 
 /** 随机事件（定时心情事件）。 */
@@ -52,6 +52,7 @@ export interface SessionState {
   eventLastHit: Record<string, number>;
   eventLastMinute: Record<string, string>;
   scheduleItems: ScheduleItem[];
+  scheduleTypes: ScheduleTypeDef[];
   randomEvents: RandomEvent[];
   randomEventsEnabled: boolean;
   injectionEnabled: boolean;

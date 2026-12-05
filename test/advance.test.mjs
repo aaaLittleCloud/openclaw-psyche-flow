@@ -83,3 +83,23 @@ test('advanceSessionState：randomEventsEnabled=false 时不掷骰', () => {
   const out = advanceSessionState(s, cfg, [], TUE_1803, TZ);
   assert.equal(out.activeEffects.length, 0);
 });
+
+test('defaultSessionState：会话级 scheduleTypes 默认七类（睡眠/休息负向、其余正向）', () => {
+  const s = defaultSessionState('x');
+  assert.equal(s.scheduleTypes.length, 7);
+  assert.deepEqual(s.scheduleTypes.map((t) => t.id), ['sleep', 'rest', 'work', 'sport', 'social', 'leisure', 'normal']);
+  assert.equal(s.scheduleTypes.find((t) => t.id === 'sleep').sleepinessPerHour, -12);
+  assert.equal(s.scheduleTypes.find((t) => t.id === 'rest').sleepinessPerHour, -6);
+  assert.equal(s.scheduleTypes.find((t) => t.id === 'work').sleepinessPerHour, 6);
+  assert.equal(s.scheduleTypes.find((t) => t.id === 'normal').sleepinessPerHour, 0);
+});
+
+test('advanceSessionState：使用会话级 scheduleTypes 速率（非 config 模板）', () => {
+  const s = baseState();
+  // 会话级把 work 速率改为 0（config 模板仍是 +6/小时）
+  s.scheduleTypes = s.scheduleTypes.map((t) => (t.id === 'work' ? { ...t, sleepinessPerHour: 0 } : t));
+  s.sleepiness = 10;
+  const out = advanceSessionState(s, cfg, WORK_ITEM, TUE_1803, TZ);
+  // work 进行中 1 小时，会话级速率 0 → 困倦保持 10（若误用 config 模板 +6 会变成 16）
+  assert.equal(out.sleepiness, 10);
+});

@@ -234,13 +234,13 @@ const eventCfg = {
 test('rollDailyEvents：匹配分钟掷一次、同分钟不重掷、cron 不匹配不触发', () => {
   const s1 = rollDailyEvents(baseState(), eventCfg, NINE_AM, TZ);
   assert.equal(s1.activeEffects.length, 1);
-  assert.equal(s1.sleepiness, 35);
+  assert.equal(s1.sleepiness, 10);
   assert.equal(s1.eventLastMinute.e1, '2026-12-01 09:00 +8');
   const s2 = rollDailyEvents(s1, eventCfg, NINE_AM + 30e3, TZ);
   assert.deepEqual(s2, s1);
   const s3 = rollDailyEvents(s1, eventCfg, NINE_AM + 60e3, TZ);
   assert.equal(s3.activeEffects.length, 1);
-  assert.equal(s3.sleepiness, 35);
+  assert.equal(s3.sleepiness, 10);
   assert.equal(s3.eventLastMinute.e1, '2026-12-01 09:00 +8');
   const s4 = rollDailyEvents(s3, eventCfg, NINE_AM + DAY, TZ);
   assert.equal(s4.eventLastMinute.e1, '2026-12-02 09:00 +8');
@@ -248,7 +248,7 @@ test('rollDailyEvents：匹配分钟掷一次、同分钟不重掷、cron 不匹
 
 test('rollDailyEvents：效果应用——sleepiness/emotions/activeEffects/eventLastHit', () => {
   const s = rollDailyEvents(baseState(), eventCfg, NINE_AM, TZ);
-  assert.equal(s.sleepiness, 35);
+  assert.equal(s.sleepiness, 10);
   assert.ok(Math.abs(s.emotions.joy - 0.26) < 1e-9);
   assert.ok(Math.abs(s.emotions.calm - 0.6) < 1e-9);
   assert.ok(Math.abs(sum(s.emotions) - 1) < 1e-9);
@@ -265,11 +265,11 @@ test('rollDailyEvents：冷却——第 2 天跳过、第 3 天再命中', () =>
   assert.equal(s1.activeEffects.length, 1);
   const s2 = rollDailyEvents(s1, eventCfg, NINE_AM + DAY, TZ);
   assert.equal(s2.activeEffects.length, 1);
-  assert.equal(s2.sleepiness, 35);
+  assert.equal(s2.sleepiness, 10);
   assert.equal(s2.eventLastMinute.e1, '2026-12-02 09:00 +8');
   const s3 = rollDailyEvents(s2, eventCfg, NINE_AM + 2 * DAY, TZ);
   assert.equal(s3.activeEffects.length, 2);
-  assert.equal(s3.sleepiness, 45);
+  assert.equal(s3.sleepiness, 20);
 });
 
 test('rollDailyEvents：开关关闭不掷、probability 0 消耗分钟但不生效', () => {
@@ -281,7 +281,7 @@ test('rollDailyEvents：开关关闭不掷、probability 0 消耗分钟但不生
     randomEvents: [{ id: 'n', name: 'N', text: 'x', cron: '* * * * *', probability: 0, cooldownDays: 0, durationMinutes: 60, sleepinessDelta: 9, emotionDeltas: {} }],
   };
   const s = rollDailyEvents(baseState(), onlyNever, NOON, TZ);
-  assert.equal(s.sleepiness, 25);
+  assert.equal(s.sleepiness, 0);
   assert.deepEqual(s.emotions, DEFAULT_EMOTIONS());
   assert.equal(s.activeEffects.length, 0);
   assert.equal(s.eventLastMinute.n, '2026-12-01 12:00 +8');
@@ -302,7 +302,7 @@ test('forceRoll：忽略 cron/probability/每分钟闸/冷却，直接应用一�
   const s1 = rollDailyEvents(baseState(), eventCfg, NINE_AM, TZ);
   const s2 = forceRoll(s1, { ...eventCfg, randomEventsEnabled: false }, 'e1', NINE_AM + 3600e3);
   assert.equal(s2.activeEffects.length, 2);
-  assert.equal(s2.sleepiness, 45);
+  assert.equal(s2.sleepiness, 20);
   const s3 = forceRoll(s1, eventCfg, undefined, NINE_AM + 3600e3);
   assert.equal(s3.activeEffects.length, 3);
   const s4 = forceRoll(s1, eventCfg, 'nope', NINE_AM + 3600e3);
@@ -322,7 +322,7 @@ test('exclusiveGroup：第一个命中（概率 1）即停止本组', () => {
   const s = rollDailyEvents(baseState(), cfg, NOON, TZ);
   assert.equal(s.activeEffects.length, 1);
   assert.equal(s.activeEffects[0].eventId, 'a');
-  assert.equal(s.sleepiness, 26);
+  assert.equal(s.sleepiness, 1);
   assert.equal(s.eventLastHit.b, undefined);
 });
 
@@ -332,11 +332,11 @@ test('exclusiveGroup：组内第一个冷却中/未命中 → 第二个可生效
   const s = rollDailyEvents(st, groupCfg({ a: { cooldownDays: 2 } }), NOON + DAY, TZ);
   assert.equal(s.activeEffects.length, 1);
   assert.equal(s.activeEffects[0].eventId, 'b');
-  assert.equal(s.sleepiness, 27);
+  assert.equal(s.sleepiness, 2);
   const s2 = rollDailyEvents(baseState(), groupCfg(), NOON, TZ);
   assert.equal(s2.activeEffects.length, 1);
   assert.equal(s2.activeEffects[0].eventId, 'b');
-  assert.equal(s2.sleepiness, 27);
+  assert.equal(s2.sleepiness, 2);
 });
 
 test('exclusiveGroup：不同组与空组事件同一分钟可同时生效', () => {
@@ -351,7 +351,7 @@ test('exclusiveGroup：不同组与空组事件同一分钟可同时生效', () 
   };
   const s = rollDailyEvents(baseState(), cfg, NOON, TZ);
   assert.deepEqual(s.activeEffects.map((e) => e.eventId).sort(), ['a', 'b', 'c', 'd']);
-  assert.equal(s.sleepiness, 35);
+  assert.equal(s.sleepiness, 10);
 });
 
 test('exclusiveGroup：forceRoll 无视组闸，同组两个都可生效', () => {
@@ -362,7 +362,7 @@ test('exclusiveGroup：forceRoll 无视组闸，同组两个都可生效', () =>
   const s2 = forceRoll(s1, cfg, 'b', NOON + 3600e3);
   assert.equal(s2.activeEffects.length, 2);
   assert.equal(s2.activeEffects[1].eventId, 'b');
-  assert.equal(s2.sleepiness, 28);
+  assert.equal(s2.sleepiness, 3);
 });
 
 test('previewEvents：未来 24h 下一次匹配、排序、概率与组透传', () => {

@@ -14,7 +14,7 @@ const restItem = { id: 'r1', title: '休息', weekday: 3, start: '01:00', end: '
 const workItem = { id: 'w1', title: '加班', weekday: 3, start: '01:00', end: '03:00', type: 'work', note: '' };
 const normalItem = { id: 'n1', title: '发呆', weekday: 3, start: '01:00', end: '03:00', type: 'normal', note: '' };
 
-const cfg = { drainPerReplyChar: 0.01 };
+const cfg = { drainPerReplyChar: 0.01, idlePerHour: 2 };
 const TYPES = [
   { id: 'sleep', name: '睡眠', sleepinessPerHour: -12, emotionBias: null },
   { id: 'rest', name: '休息', sleepinessPerHour: -6, emotionBias: null },
@@ -23,11 +23,13 @@ const TYPES = [
 ];
 const state = (sleepiness, sleepinessAt) => ({ sleepiness, sleepinessAt });
 
-test('sanitizeSleepinessCfg：非对象返回默认、drainPerReplyChar 钳 0..1', () => {
+test('sanitizeSleepinessCfg：非对象返回默认、drainPerReplyChar/idlePerHour 钳制', () => {
   assert.deepEqual(sanitizeSleepinessCfg(null), cfg);
-  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: 9 }), { drainPerReplyChar: 1 });
-  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: -1 }), { drainPerReplyChar: 0 });
-  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: 0.02 }), { drainPerReplyChar: 0.02 });
+  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: 9 }), { drainPerReplyChar: 1, idlePerHour: 2 });
+  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: -1 }), { drainPerReplyChar: 0, idlePerHour: 2 });
+  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: 0.02 }), { drainPerReplyChar: 0.02, idlePerHour: 2 });
+  assert.deepEqual(sanitizeSleepinessCfg({ idlePerHour: 99 }), { drainPerReplyChar: 0.01, idlePerHour: 20 });
+  assert.deepEqual(sanitizeSleepinessCfg({ idlePerHour: -5 }), { drainPerReplyChar: 0.01, idlePerHour: 0 });
 });
 
 test('advanceSleepiness：睡眠/休息降低困倦感 per-type 速率', () => {
@@ -49,16 +51,16 @@ test('advanceSleepiness：工作升高困倦感', () => {
   assert.equal(capped.sleepiness, 100);
 });
 
-test('advanceSleepiness：无活动与 normal 向 25 收敛 10%/小时', () => {
+test('advanceSleepiness：无活动与 normal 按 idlePerHour 增加（只增不减）', () => {
   const idle = advanceSleepiness(state(50, WED_0200 - 2 * 3600e3), cfg, [], WED_0200, TZ, TYPES);
-  assert.ok(Math.abs(idle.sleepiness - 45) < 1e-9);
+  assert.ok(Math.abs(idle.sleepiness - 54) < 1e-9);
   const normal = advanceSleepiness(state(50, WED_0200 - 2 * 3600e3), cfg, [normalItem], WED_0200, TZ, TYPES);
-  assert.ok(Math.abs(normal.sleepiness - 45) < 1e-9);
-  const converged = advanceSleepiness(state(50, WED_0200 - 10 * 3600e3), cfg, [], WED_0200, TZ, TYPES);
-  assert.ok(Math.abs(converged.sleepiness - 25) < 1e-9);
+  assert.ok(Math.abs(normal.sleepiness - 54) < 1e-9);
+  const grown = advanceSleepiness(state(50, WED_0200 - 10 * 3600e3), cfg, [], WED_0200, TZ, TYPES);
+  assert.ok(Math.abs(grown.sleepiness - 70) < 1e-9);
 });
 
-test('advanceSleepiness：未配置类型 → rate 0（冻结，不收敛）、时钟不回退', () => {
+test('advanceSleepiness：未配置类型 → rate 0（冻结，不增不减）、时钟不回退', () => {
   const weird = { id: 'x1', title: '未知', weekday: 3, start: '01:00', end: '03:00', type: 'xyz', note: '' };
   const r = advanceSleepiness(state(50, WED_0200 - 2 * 3600e3), cfg, [weird], WED_0200, TZ, TYPES);
   assert.equal(r.sleepiness, 50);
