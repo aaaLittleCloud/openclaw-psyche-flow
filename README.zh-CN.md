@@ -45,15 +45,10 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 ### 方式一：用户（已发布包）
 
 ```bash
-openclaw plugins install npm:openclaw-psyche-flow --accept-capabilities
+openclaw plugins install openclaw-psyche-flow --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成功
 ```
-
-两个坑：
-
-1. 命令里的 **`npm:` 前缀不能省**（默认会去 ClawHub 找）。
-2. 不要用 `npm install openclaw-psyche-flow` 直接装——那不会关联到你的 OpenClaw。
 
 ### 方式二：开发者（从源码）
 

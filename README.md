@@ -34,17 +34,10 @@ Requires Node.js ≥ 24.16.0 (< 25) or ≥ 26.1.0, and OpenClaw ≥ 2026.11.5.
 ### 2.1 Users (published package)
 
 ```bash
-openclaw plugins install npm:openclaw-psyche-flow --accept-capabilities
+openclaw plugins install openclaw-psyche-flow --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```
-
-Two things to note:
-
-- The `npm:` prefix is required — OpenClaw searches ClawHub by default, and only `npm:` selects
-  the npm registry.
-- Do **not** `npm install openclaw-psyche-flow` directly: that drops it into the current directory as a
-  plain dependency and does not link it to your OpenClaw install.
 
 ### 2.2 Developers (from source)
 
