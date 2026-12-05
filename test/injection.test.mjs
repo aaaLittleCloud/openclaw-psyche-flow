@@ -1,0 +1,95 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  roundTime, sleepinessInstruction, buildInjection, renderInjection,
+} from '../src/injection.ts';
+import { resolveConfig } from '../src/config.ts';
+import { defaultSessionState } from '../src/state.ts';
+
+const TZ = 'Asia/Shanghai';
+const TUE_1803 = Date.UTC(2026, 11, 1, 10, 3, 28); // 2026-12-01 18:03 CST
+const cfg = resolveConfig({ timezone: TZ, budgetChars: 1200 });
+const clen = (s) => [...s].length;
+
+test('roundTime：按分钟取整、minutes 非法回 5', () => {
+  assert.equal(roundTime(TUE_1803, 5), Date.UTC(2026, 11, 1, 10, 0, 0));
+  assert.equal(roundTime(TUE_1803, 1), Date.UTC(2026, 11, 1, 10, 3, 0));
+  assert.equal(roundTime(TUE_1803, 0), Date.UTC(2026, 11, 1, 10, 0, 0));
+  assert.equal(roundTime(TUE_1803, 'x'), Date.UTC(2026, 11, 1, 10, 0, 0));
+  assert.equal(roundTime(NaN, 5), 0);
+});
+
+test('sleepinessInstruction：10 档软引导边界', () => {
+  assert.match(sleepinessInstruction(95), /困得睁不开眼/);
+  assert.match(sleepinessInstruction(85), /非常困/);
+  assert.match(sleepinessInstruction(75), /很困/);
+  assert.match(sleepinessInstruction(65), /有点困/);
+  assert.match(sleepinessInstruction(55), /略感疲惫/);
+  assert.match(sleepinessInstruction(45), /状态平常/);
+  assert.match(sleepinessInstruction(35), /精神不错/);
+  assert.match(sleepinessInstruction(25), /状态很好/);
+  assert.match(sleepinessInstruction(15), /今天精神很好/);
+  assert.match(sleepinessInstruction(5), /精神饱满/);
+  assert.match(sleepinessInstruction(NaN), /状态很好/);
+});
+
+test('buildInjection：段落拼接与硬预算 ≤ maxChars', () => {
+  const out = buildInjection({
+    timeLabel: '现在是 周二 18:03（Asia/Shanghai）。',
+    activityText: '你现在是自由活动时间。',
+    stateText: '心情：平静 80% · 愉悦 6% · 惊讶 5%。',
+    effectsText: '',
+    scheduleText: '今天接下来的时间没有安排，可以自由活动。',
+    instructionText: '你状态平常，回复如常。请自然地体现以上状态。',
+    maxChars: 1200,
+  });
+  assert.match(out, /现在是 周二 18:03/);
+  assert.match(out, /心情：平静 80%/);
+  assert.match(out, /请自然地体现以上状态/);
+  assert.ok(clen(out) <= 1200);
+});
+
+test('buildInjection：核心段超 60% 时截断、指令段空间不足整段丢', () => {
+  const longState = `心情：${'平静 100% · '.repeat(60)}`;
+  const out = buildInjection({
+    timeLabel: '现在是 周二 18:03（Asia/Shanghai）。',
+    activityText: '你现在是自由活动时间。',
+    stateText: longState,
+    instructionText: 'X'.repeat(500),
+    maxChars: 100,
+  });
+  assert.ok(clen(out) <= 100);
+  assert.equal(out.includes('X'.repeat(500)), false); // 指令段被整段丢弃
+});
+
+test('renderInjection：自由时间无事件无日程的完整块', () => {
+  const state = defaultSessionState('inj-test');
+  state.updatedAt = TUE_1803 - 60e3;
+  const out = renderInjection(state, cfg, [], TUE_1803, TZ);
+  assert.match(out, /现在是 周二 18:0\d/);
+  assert.match(out, /自由活动时间/);
+  assert.match(out, /心情：平静 \d+%/);
+  assert.match(out, /没有安排/);
+  assert.match(out, /请自然地体现以上状态/);
+  assert.ok(clen(out) <= 1200);
+  assert.match(out, /不要提及“系统状态”/);
+});
+
+test('renderInjection：进行中日程 + 效果 + 安排 + 预算恒 ≤ budgetChars', () => {
+  const state = defaultSessionState('inj-test2');
+  state.updatedAt = TUE_1803 - 60e3;
+  state.sleepiness = 55;
+  state.activeEffects = [{ eventId: 'e', id: 'x', name: 'n', text: '今天遇到了让人开心的小事。', endsAt: TUE_1803 + 3600e3 }];
+  const items = [
+    { id: 'd1', title: '晚饭', weekday: 2, start: '18:30', end: '19:00', type: 'normal', note: '' },
+    { id: 'g1', title: '健身', weekday: 2, start: '20:00', end: '21:00', type: 'sport', note: '' },
+  ];
+  const during = Date.UTC(2026, 11, 1, 10, 45, 0); // 18:45 CST，晚饭进行中
+  const out = renderInjection(state, cfg, items, during, TZ);
+  assert.match(out, /你正在进行：/);
+  assert.match(out, /晚饭/);
+  assert.match(out, /今日状态：今天遇到了让人开心的小事。/);
+  assert.match(out, /接下来的安排：/);
+  assert.match(out, /略感疲惫/);
+  assert.ok(clen(out) <= 1200);
+});

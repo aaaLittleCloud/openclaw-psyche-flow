@@ -1,0 +1,159 @@
+{
+  "id": "psyche-flow",
+  "name": "PsycheFlow",
+  "description": "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a classified schedule and cron random events, injected per turn and maintained through model tools.",
+  "categories": ["other"],
+  "contracts": {
+    "tools": [
+      "psyche_schedule_set",
+      "psyche_schedule_query",
+      "psyche_event_set",
+      "psyche_event_query",
+      "psyche_config_set",
+      "psyche_config_query"
+    ]
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "allSessions": {
+        "type": "boolean",
+        "default": false,
+        "description": "Inject into every agent instead of only the whitelisted ones."
+      },
+      "whitelist": {
+        "type": "array",
+        "items": { "type": "string" },
+        "maxItems": 10,
+        "default": [],
+        "description": "Agent ids that get the inner-state injection and tools. Managed by the user only."
+      },
+      "defaultAgentId": {
+        "type": "string",
+        "default": "main",
+        "description": "Fallback agent used for the background emotion-update inference when a turn has no explicit agentId."
+      },
+      "timezone": {
+        "type": "string",
+        "default": "Asia/Shanghai"
+      },
+      "budgetChars": {
+        "type": "integer",
+        "minimum": 200,
+        "maximum": 4000,
+        "default": 1200,
+        "description": "Hard character budget for the injected state block."
+      },
+      "refreshMinutes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 60,
+        "default": 5,
+        "description": "Time-label rounding granularity in minutes."
+      },
+      "emotions": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "updateEnabled": { "type": "boolean", "default": true },
+          "blend": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.6 },
+          "debounceMinutes": { "type": "number", "minimum": 0.05, "maximum": 1440, "default": 2 },
+          "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000, "default": 8000 },
+          "minConfidence": { "type": "number", "minimum": 0, "maximum": 100, "default": 50 },
+          "categories": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "halfLifeHours": { "type": "number", "minimum": 0.1, "maximum": 720 },
+                "baseline": { "type": "number", "minimum": 0, "maximum": 1 }
+              },
+              "required": ["id"]
+            }
+          }
+        }
+      },
+      "sleepinessCfg": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.01 }
+        }
+      },
+      "randomEventsEnabled": { "type": "boolean", "default": true },
+      "randomEvents": {
+        "type": "array",
+        "maxItems": 50,
+        "default": [],
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "text": { "type": "string" },
+            "cron": { "type": "string", "description": "Five fields: minute hour weekday date month." },
+            "probability": { "type": "number", "minimum": 0, "maximum": 1 },
+            "cooldownDays": { "type": "number", "minimum": 0, "maximum": 30 },
+            "durationMinutes": { "type": "number", "minimum": 1, "maximum": 1440 },
+            "sleepinessDelta": { "type": "number", "minimum": -50, "maximum": 50 },
+            "emotionDeltas": { "type": "object", "additionalProperties": { "type": "number" } },
+            "exclusiveGroup": { "type": "string" }
+          },
+          "required": ["name", "text", "cron"]
+        }
+      },
+      "scheduleTypes": {
+        "type": "array",
+        "maxItems": 7,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "sleepinessPerHour": { "type": "number", "minimum": -20, "maximum": 20 },
+            "emotionBias": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } }
+          },
+          "required": ["id"]
+        }
+      },
+      "scheduleItems": {
+        "type": "array",
+        "maxItems": 200,
+        "default": [],
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string" },
+            "title": { "type": "string" },
+            "weekday": { "type": "integer", "minimum": 1, "maximum": 7 },
+            "date": { "type": "string" },
+            "start": { "type": "string" },
+            "end": { "type": "string" },
+            "type": { "type": "string", "enum": ["normal", "sleep", "rest", "work", "sport", "social", "leisure"] },
+            "note": { "type": "string" }
+          },
+          "required": ["title", "start", "end"]
+        }
+      },
+      "testing": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "timeScale": { "type": "number", "minimum": 0.1, "maximum": 3600, "default": 1 },
+          "moodDebounceMinutes": { "type": "number", "minimum": 0.05, "maximum": 1440, "default": 2 }
+        }
+      }
+    }
+  }
+}
