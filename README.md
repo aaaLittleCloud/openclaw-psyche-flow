@@ -1,60 +1,109 @@
-# psyche-flow
+# PsycheFlow
 
-给 OpenClaw agent 注入「有生命的内心状态」：一份每轮动态更新的情绪分布、困倦感、分类日程与 cron 随机事件，并由模型可调用工具自主维护。
+English · [中文](README.zh-CN.md)
 
-- 情绪分布：8 类情绪（愉悦/悲伤/愤怒/平静/恐惧/厌恶/惊讶/轻蔑）百分比分布且和恒为 1，非平静情绪按各自半衰期回归基线；后台模型每轮输出新分布，与当前状态 6:4 混合（带置信度门槛与防抖）。
-- 困倦感：0–100，清醒基线 25；随当前日程类型增减、按回复字数消耗，空闲向基线收敛；注入为 10 档软引导（只影响语气，不截断输出）。
-- 分类日程：7 类活动（睡眠/休息/工作/运动/社交/娱乐/其他），进行中的活动会让情绪向对应偏向缓慢漂移。
-- cron 随机事件：5 字段 cron（分钟/小时/星期/日期/月份）+ 概率掷骰，支持互斥组、冷却与效果时长。
-- 白名单门控：仅白名单 Agent 注入并暴露工具（fail-closed）。
+An [OpenClaw](https://docs.openclaw.ai) plugin that gives any agent a **living inner state** — a
+per-turn emotion distribution, sleepiness, a classified schedule and cron random events — injected
+into context and maintained by the agent through model tools.
 
-> 说明：人格用 OpenClaw 的 `SOUL.md` 维护；长期记忆交给内置 memory-core，本插件不重复实现。
+> **Status: stable.** The full pipeline — emotion decay/blending, sleepiness drain, schedule-aware
+> drift and cron random events — is implemented and unit-tested (80 tests). Personality is left to
+> OpenClaw's own `SOUL.md`; long-term memory is left to the built-in memory-core.
 
-## 安装
+---
 
-### 方式一：ClawHub（推荐）
+## 1. What it does
+
+| System | What it models | What happens |
+| --- | --- | --- |
+| Emotion distribution | 8 emotions (joy/sadness/anger/calm/fear/disgust/surprise/contempt) that always sum to 1 | non-calm emotions decay back to their baseline by half-life; a background model call proposes a new distribution each turn, blended 6:4 with the current one (confidence gate + debounce) |
+| Sleepiness | 0–100, calm baseline 25 | rises/falls with the current schedule type, drains per reply character, converges to baseline when idle; injected as a 10-level soft guidance (tone only, never truncates) |
+| Classified schedule | 7 activity types (sleep/rest/work/sport/social/leisure/normal) | an in-progress activity slowly drifts emotion toward its bias and adjusts sleepiness |
+| Cron random events | 5-field cron + probability roll | supports exclusive groups, cooldown and effect duration; can shift emotion and sleepiness |
+| Whitelist gate | fail-closed | only whitelisted agents get the injection and tools |
+
+- The agent maintains its own state through model tools; the plugin never edits your config.
+- The whitelist can only be changed by you in `openclaw.json` — model tools cannot touch it.
+
+---
+
+## 2. Install
+
+Requires Node.js ≥ 24.16.0 (< 25) or ≥ 26.1.0, and OpenClaw ≥ 2026.11.5.
+
+### 2.1 Users (published package)
 
 ```bash
-openclaw plugins install psyche-flow
+openclaw plugins install npm:psyche-flow --accept-capabilities
+openclaw plugins enable psyche-flow
+openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```
 
-### 方式二：npm
+Two things to note:
+
+- The `npm:` prefix is required — OpenClaw searches ClawHub by default, and only `npm:` selects
+  the npm registry.
+- Do **not** `npm install psyche-flow` directly: that drops it into the current directory as a
+  plain dependency and does not link it to your OpenClaw install.
+
+### 2.2 Developers (from source)
+
+> ⚠️ Install the **packed artifact**. `plugins install --link .` and `plugins.load.paths` make the
+> Gateway fail at sidecar startup with `Plugin entry is outside its captured source package`.
 
 ```bash
-openclaw plugins install npm:psyche-flow
+npm install
+npm run build                  # TypeScript → dist/
+npm pack                       # → psyche-flow-0.1.0.tgz
+
+openclaw plugins install npm-pack:./psyche-flow-0.1.0.tgz --force --accept-capabilities
+openclaw plugins enable psyche-flow
+openclaw plugins inspect psyche-flow --runtime --json
 ```
 
-### 方式三：源码（GitHub）
+Expected: `status=loaded`, `imported=true`, two hooks (`before_prompt_build`, `agent_end`) and six
+tools (`psyche_schedule_set`, `psyche_schedule_query`, `psyche_event_set`, `psyche_event_query`,
+`psyche_config_set`, `psyche_config_query`).
+
+Uninstall:
 
 ```bash
-git clone https://github.com/aaaLittleCloud/psyche-flow.git
-cd psyche-flow
-npm install && npm run build
-openclaw plugins install . --link --force --accept-capabilities
+openclaw plugins uninstall psyche-flow --force
 ```
 
-> 从本地归档安装：`npm pack && openclaw plugins install npm-pack:./psyche-flow-0.1.0.tgz --force --accept-capabilities`
+---
 
-## 配置
+## 3. Settings
 
-注入与情绪更新依赖两个钩子，OpenClaw 默认不授权，必须显式打开：
+Open **Settings → Plugins → PsycheFlow**, or edit `plugins.entries.psyche-flow.config` directly.
+Every field is schema-validated; invalid values are rejected.
+
+### 3.1 Activation and scope (`whitelist` / `allSessions` / `defaultAgentId`)
 
 ```json5
-// openclaw.json（用 `openclaw config patch` 或手写均可）
+{
+  "whitelist": ["main"],   // which agent ids get the injection and tools (max 10)
+  "allSessions": false,    // true = all sessions, ignore the whitelist
+  "defaultAgentId": "main" // fallback agent for the background emotion-update inference
+}
+```
+
+By default nothing is injected until you whitelist an agent (fail-closed). The whitelist is
+**user-only** — the model tools cannot change it.
+
+### 3.2 Hooks you must authorize
+
+The plugin relies on two hooks; OpenClaw denies them by default, so you must opt in:
+
+```json5
 {
   "plugins": {
     "entries": {
       "psyche-flow": {
         "enabled": true,
         "hooks": {
-          "allowPromptInjection": true,   // 允许向 prompt 注入状态块（before_prompt_build）
-          "allowConversationAccess": true // 允许读取对话内容（agent_end 情绪更新）
-        },
-        "config": {
-          "whitelist": ["main"],       // 或 "allSessions": true 对全部会话生效
-          "defaultAgentId": "main",
-          "timezone": "Asia/Shanghai",
-          "budgetChars": 1200          // 注入块硬字符预算 200–4000
+          "allowPromptInjection": true,    // allows the injected state block (before_prompt_build)
+          "allowConversationAccess": true  // allows reading the conversation (agent_end emotion update)
         }
       }
     }
@@ -62,41 +111,93 @@ openclaw plugins install . --link --force --accept-capabilities
 }
 ```
 
-写完后插件热生效，无需重启网关；用 `openclaw plugins inspect psyche-flow --runtime` 确认 `hookNames` 已包含 `before_prompt_build` 与 `agent_end`。
+### 3.3 Injection (`timezone` / `budgetChars` / `refreshMinutes`)
 
-## 模型工具
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `timezone` | `Asia/Shanghai` | timezone used for schedule/event/time labels |
+| `budgetChars` | `1200` | hard character budget for the injected state block (200–4000) |
+| `refreshMinutes` | `5` | time-label rounding granularity in minutes (1–60) |
 
-安装并授权后，模型会自动获得以下工具（也可在对话里直接让 agent 使用）：
+### 3.4 Emotion (`emotions.*`)
 
-| 工具 | 作用 |
-|---|---|
-| `psyche_schedule_set` / `psyche_schedule_query` | 维护/查询分类日程（支持每周循环与单次日期） |
-| `psyche_event_set` / `psyche_event_query` | 维护/查询 cron 随机事件（互斥组、冷却、情绪/困倦增减） |
-| `psyche_config_set` / `psyche_config_query` | 修改/查看安全配置（时区、预算、情绪更新、困倦、随机事件） |
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `emotions.updateEnabled` | `true` | background emotion auto-update on/off |
+| `emotions.blend` | `0.6` | model:current blend ratio |
+| `emotions.minConfidence` | `50` | confidence threshold for accepting a model update (0–100) |
+| `emotions.debounceMinutes` | `2` | minimum gap between emotion updates |
+| `emotions.timeoutMs` | `8000` | background inference timeout |
 
-白名单只能在 `openclaw.json` 中由你修改，模型工具不可改。
+### 3.5 Sleepiness / random events
 
-## 常用配置项
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `sleepinessCfg.drainPerReplyChar` | `0.01` | sleepiness gained per reply character |
+| `randomEventsEnabled` | `true` | master switch for cron random events |
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `whitelist` | `[]` | 生效的 agent id（最多 10 个） |
-| `allSessions` | `false` | `true` 则对所有会话生效，忽略白名单 |
-| `timezone` | `Asia/Shanghai` | 日程/事件/时间标签所用时区 |
-| `budgetChars` | `1200` | 注入状态块的硬字符预算 |
-| `emotions.updateEnabled` | `true` | 是否开启后台情绪自动更新 |
-| `emotions.blend` | `0.6` | 情绪混合比（模型:当前） |
-| `emotions.minConfidence` | `50` | 模型情绪更新的置信度门槛（0–100） |
-| `sleepinessCfg.drainPerReplyChar` | `0.01` | 每回复一个字消耗的困倦感 |
-| `randomEventsEnabled` | `true` | 随机事件总开关 |
+`randomEvents` entries support `cron` (5 fields: minute/hour/weekday/date/month), `probability`,
+`cooldownDays`, `durationMinutes`, `sleepinessDelta`, `emotionDeltas` and `exclusiveGroup`
+(mutually-exclusive groups). Three defaults are shipped: a good night's sleep, a nightmare, and a
+small joy.
 
-## 开发
+---
+
+## 4. Model tools
+
+After install and authorization, the agent automatically gets six tools (you can also just ask it
+to use them in conversation):
+
+| Tool | Purpose |
+| --- | --- |
+| `psyche_schedule_set` / `psyche_schedule_query` | maintain/query the classified schedule (weekly or one-off) |
+| `psyche_event_set` / `psyche_event_query` | maintain/query cron random events (groups, cooldown, deltas) |
+| `psyche_config_set` / `psyche_config_query` | change/view safe config (timezone, budget, emotions, sleepiness, events) |
+
+The whitelist is the one thing the tools can never change.
+
+---
+
+## 5. Verification and troubleshooting
 
 ```bash
-npm install
-npm run build      # tsc -> dist/
-npm test           # 80 个单测
-node scripts/register-smoke.mjs   # 校验 register() 注册的钩子与工具
+npm test                                    # 80 unit tests
+npm run build                               # type-check + emit dist/
+node scripts/register-smoke.mjs             # verify the registered hooks and tools
+openclaw plugins inspect psyche-flow --runtime --json
 ```
 
-许可：MIT · 作者 [aaaLittleCloud](https://github.com/aaaLittleCloud)
+`inspect` should show `hookNames` containing `before_prompt_build` and `agent_end`, plus the six
+tool names.
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| No injection, no tools | agent not whitelisted | add the agent id to `whitelist` (or set `allSessions: true`) |
+| `Plugin entry is outside its captured source package`, Gateway won't start | installed with `--link` / `plugins.load.paths` | install the `npm-pack:` artifact and drop that load path |
+| Hooks not active | `allowPromptInjection` / `allowConversationAccess` not granted | set both to `true` under `hooks` |
+| Settings panel is empty | stale install without the manifest | reinstall and re-inspect `configSchema` |
+| Code changes have no effect | the installed copy is a snapshot | `npm run build && npm pack`, reinstall |
+
+---
+
+## 6. Known limits
+
+- Personality is deliberately out of scope: use OpenClaw's `SOUL.md`.
+- Long-term memory is deliberately out of scope: use the built-in memory-core.
+- Sleepiness only soft-guides tone (10 levels); it never truncates or blocks output.
+- The whitelist is user-managed only; the model cannot self-escalate via tools.
+
+---
+
+## 7. License and citation
+
+MIT — see [LICENSE](LICENSE).
+
+```bibtex
+@software{psyche-flow,
+  author  = {aaaLittleCloud},
+  title   = {PsycheFlow: living inner state for OpenClaw agents},
+  year    = {2026},
+  url     = {https://github.com/aaaLittleCloud/openclaw-psyche-flow}
+}
+```

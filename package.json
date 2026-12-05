@@ -5,6 +5,14 @@
   "description": "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a classified schedule and cron random events, injected per turn and maintained through model tools.",
   "license": "MIT",
   "author": "aaaLittleCloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aaaLittleCloud/openclaw-psyche-flow.git"
+  },
+  "homepage": "https://github.com/aaaLittleCloud/openclaw-psyche-flow#readme",
+  "bugs": {
+    "url": "https://github.com/aaaLittleCloud/openclaw-psyche-flow/issues"
+  },
   "engines": {
     "node": ">=24.16.0 <25 || >=26.1.0"
   },
@@ -18,6 +26,7 @@
     "dist",
     "openclaw.plugin.json",
     "README.md",
+    "README.zh-CN.md",
     "LICENSE"
   ],
   "scripts": {

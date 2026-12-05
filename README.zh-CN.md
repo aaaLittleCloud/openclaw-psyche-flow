@@ -1,0 +1,181 @@
+# PsycheFlow 用户说明书
+
+[English](README.md) · 中文
+
+PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 agent 注入「有生命的内心
+状态」——一份每轮动态更新的情绪分布、困倦感、分类日程与 cron 随机事件，由 agent 用模型工具
+自主维护。
+
+> 当前版本：0.1.0。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（80 个）。
+> 人格用 OpenClaw 自带的 `SOUL.md` 维护，长期记忆交给内置 memory-core，本插件不重复实现。
+
+---
+
+## 一、它做什么
+
+| 系统 | 建模什么 | 发生了什么 |
+| --- | --- | --- |
+| 情绪分布 | 8 类情绪（愉悦/悲伤/愤怒/平静/恐惧/厌恶/惊讶/轻蔑），和恒为 1 | 非平静情绪按半衰期回归基线；后台模型每轮提出新分布，与当前 6:4 混合（带置信度门槛与防抖） |
+| 困倦感 | 0–100，清醒基线 25 | 随当前日程类型增减、按回复字数消耗、空闲收敛；注入为 10 档软引导（只影响语气，不截断输出） |
+| 分类日程 | 7 类活动（睡眠/休息/工作/运动/社交/娱乐/其他） | 进行中的活动让情绪向对应偏向缓慢漂移，并调整困倦感 |
+| cron 随机事件 | 5 字段 cron + 概率掷骰 | 支持互斥组、冷却与效果时长，可增减情绪与困倦感 |
+| 白名单门控 | fail-closed | 仅白名单 agent 被注入并暴露工具 |
+
+- agent 通过模型工具维护自己的状态，插件本身不改你的配置。
+- 白名单只能由你在 `openclaw.json` 里改，模型工具碰不到。
+
+---
+
+## 二、边界与安全保证
+
+| 问题 | 答案 |
+| --- | --- |
+| 会主动给我发消息吗？ | **不会。** 插件只向提示词注入状态块，不发任何消息。 |
+| 会截断 agent 的输出吗？ | **不会。** 困倦感只是 10 档软引导（影响语气），永不截断、永不阻止输出。 |
+| 不在白名单会受影响吗？ | **不会。** fail-closed：白名单之外的 agent 既不被注入、也不暴露工具。 |
+| 模型能给自己"提权"吗？ | **不能。** 白名单只能你在 `openclaw.json` 里改，`psyche_config_*` 工具改不了白名单。 |
+| 会写文件/改我的配置吗？ | **不会。** 状态存在宿主的 keyed store 里，插件不写文件、不越权改配置。 |
+
+---
+
+## 三、安装
+
+要求：Node.js ≥ 24.16.0（< 25）或 ≥ 26.1.0，OpenClaw ≥ 2026.11.5。
+
+### 方式一：用户（已发布包）
+
+```bash
+openclaw plugins install npm:psyche-flow --accept-capabilities
+openclaw plugins enable psyche-flow
+openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成功
+```
+
+两个坑：
+
+1. 命令里的 **`npm:` 前缀不能省**（默认会去 ClawHub 找）。
+2. 不要用 `npm install psyche-flow` 直接装——那不会关联到你的 OpenClaw。
+
+### 方式二：开发者（从源码）
+
+> ⚠️ 必须装**打包产物**。`plugins install --link .` 和 `plugins.load.paths` 会让 Gateway
+> sidecar 报 `Plugin entry is outside its captured source package` 起不来。
+
+```bash
+npm install
+npm run build                  # TypeScript → dist/
+npm pack                       # → psyche-flow-0.1.0.tgz
+
+openclaw plugins install npm-pack:./psyche-flow-0.1.0.tgz --force --accept-capabilities
+openclaw plugins enable psyche-flow
+openclaw plugins inspect psyche-flow --runtime --json
+```
+
+预期：`status=loaded`、`imported=true`，两个钩子（`before_prompt_build`、`agent_end`）和六个工具。
+
+卸载：
+
+```bash
+openclaw plugins uninstall psyche-flow --force
+```
+
+---
+
+## 四、首次配置（最重要：白名单 + 钩子授权）
+
+打开 **设置 → 插件 → PsycheFlow**，或直接改 `openclaw.json`：
+
+```json5
+{
+  "plugins": {
+    "entries": {
+      "psyche-flow": {
+        "enabled": true,
+        "hooks": {
+          "allowPromptInjection": true,    // 允许向提示词注入状态块（before_prompt_build）
+          "allowConversationAccess": true  // 允许读取对话内容（agent_end 情绪更新）
+        },
+        "config": {
+          "whitelist": ["main"],       // 想让哪个 agent 拥有内在状态
+          "allSessions": false,        // true 则对所有会话生效，忽略白名单
+          "defaultAgentId": "main",
+          "timezone": "Asia/Shanghai",
+          "budgetChars": 1200          // 注入块硬字符预算 200–4000
+        }
+      }
+    }
+  }
+}
+```
+
+**`whitelist` 就是"给谁注入内在状态"。** 默认是空的（fail-closed），没加白名单之前什么都不发生。
+两个钩子 OpenClaw 默认不授权，必须显式打开，否则注入和情绪更新都不会生效。
+
+---
+
+## 五、模型工具
+
+装好并授权后，agent 会自动获得 6 个工具（也可以直接在对话里让它用）：
+
+| 工具 | 作用 |
+| --- | --- |
+| `psyche_schedule_set` / `psyche_schedule_query` | 维护/查询分类日程（每周循环或单次日期） |
+| `psyche_event_set` / `psyche_event_query` | 维护/查询 cron 随机事件（互斥组、冷却、情绪/困倦增减） |
+| `psyche_config_set` / `psyche_config_query` | 修改/查看安全配置（时区、预算、情绪更新、困倦、随机事件） |
+
+白名单是唯一工具改不了的东西。
+
+---
+
+## 六、常用配置项
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `whitelist` | `[]` | 生效的 agent id（最多 10 个） |
+| `allSessions` | `false` | `true` 则对所有会话生效，忽略白名单 |
+| `timezone` | `Asia/Shanghai` | 日程/事件/时间标签所用时区 |
+| `budgetChars` | `1200` | 注入状态块的硬字符预算 |
+| `emotions.updateEnabled` | `true` | 后台情绪自动更新开关 |
+| `emotions.blend` | `0.6` | 情绪混合比（模型:当前） |
+| `emotions.minConfidence` | `50` | 模型情绪更新的置信度门槛（0–100） |
+| `sleepinessCfg.drainPerReplyChar` | `0.01` | 每回复一个字消耗的困倦感 |
+| `randomEventsEnabled` | `true` | 随机事件总开关 |
+
+---
+
+## 七、怎么确认它在工作
+
+```bash
+npm test                                  # 80 个单元测试
+npm run build                             # 类型检查 + 生成 dist/
+node scripts/register-smoke.mjs           # 校验注册的钩子与工具
+openclaw plugins inspect psyche-flow --runtime --json
+```
+
+`inspect` 应显示 `hookNames` 包含 `before_prompt_build` 与 `agent_end`，以及 6 个工具名。
+
+---
+
+## 八、故障排查速查
+
+| 现象 | 处理 |
+| --- | --- |
+| 没有任何注入、没有工具 | agent 不在白名单：把它的 id 加进 `whitelist`，或设 `allSessions: true` |
+| Gateway 起不来，报 `Plugin entry is outside its captured source package` | 你是用 `--link` 装的，改用打包产物安装 |
+| 钩子不生效 | `allowPromptInjection` / `allowConversationAccess` 没授权，设为 `true` |
+| 设置面板空白 | 装的是旧包：`inspect` 确认 `configSchema` 存在，必要时重装 |
+| 改了代码没反应 | 装的是快照：`npm run build && npm pack` 后重装 |
+
+---
+
+## 九、已知边界
+
+- 人格刻意不做：用 OpenClaw 的 `SOUL.md`。
+- 长期记忆刻意不做：用内置 memory-core。
+- 困倦感只做软引导（10 档语气），不截断、不阻止输出。
+- 白名单只能你改，模型无法通过工具自我提权。
+
+---
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。作者 [aaaLittleCloud](https://github.com/aaaLittleCloud/openclaw-psyche-flow)。
