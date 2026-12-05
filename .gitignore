@@ -1,0 +1,28 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# OpenClaw runtime state (local, contains machine paths and install records)
+.openclaw-state/
+.openclaw-home/
+.appdata-local/
+
+# npm cache
+.npm-cache/
+
+# npm auth token — never commit
+.npmrc
+
+# build / dist
+dist/
+*.tsbuildinfo
+
+# packed artifacts
+*.tgz
+
+# logs and temp
+*.log
+tmp/
+refs/
+.DS_Store
+Thumbs.db
