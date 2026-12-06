@@ -7,7 +7,6 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 自主维护。
 
 > 当前版本：0.1.1。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（80 个）。
-> 人格用 OpenClaw 自带的 `SOUL.md` 维护，长期记忆交给内置 memory-core，本插件不重复实现。
 
 ---
 
@@ -174,8 +173,6 @@ openclaw plugins inspect psyche-flow --runtime --json
 
 ## 九、已知边界
 
-- 人格刻意不做：用 OpenClaw 的 `SOUL.md`。
-- 长期记忆刻意不做：用内置 memory-core。
 - 困倦感只做软引导（10 档语气），不截断、不阻止输出。
 - 白名单只能你改，模型无法通过工具自我提权。
 
