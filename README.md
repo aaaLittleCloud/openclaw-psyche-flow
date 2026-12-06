@@ -6,6 +6,7 @@ A [OpenClaw](https://docs.openclaw.ai) plugin that gives your agent a **living i
 per-turn emotion distribution, sleepiness, a classified schedule and cron random events — maintained
 by the agent through model tools.
 
+> [!NOTE]
 > Version: 0.1.1. The full pipeline — emotion decay/blending, sleepiness drain, schedule drift and
 > cron random events — is unit-tested (80 tests).
 
@@ -52,7 +53,8 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 
 ### 3.2 Developers (from source)
 
-> ⚠️ Install the **packed artifact**. `plugins install --link .` and `plugins.load.paths` make the
+> [!WARNING]
+> Install the **packed artifact**. `plugins install --link .` and `plugins.load.paths` make the
 > Gateway fail at sidecar startup with `Plugin entry is outside its captured source package`.
 
 ```bash

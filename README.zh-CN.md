@@ -6,6 +6,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 状态」——一份每轮动态更新的情绪分布、困倦感、分类日程与 cron 随机事件，由 agent 用模型工具
 自主维护。
 
+> [!NOTE]
 > 当前版本：0.1.1。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（80 个）。
 
 ---
@@ -51,7 +52,8 @@ openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成�
 
 ### 方式二：开发者（从源码）
 
-> ⚠️ 必须装**打包产物**。`plugins install --link .` 和 `plugins.load.paths` 会让 Gateway
+> [!WARNING]
+> 必须装**打包产物**。`plugins install --link .` 和 `plugins.load.paths` 会让 Gateway
 > sidecar 报 `Plugin entry is outside its captured source package` 起不来。
 
 ```bash
