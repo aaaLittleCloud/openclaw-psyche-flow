@@ -10,7 +10,8 @@
       "psyche_event_set",
       "psyche_event_query",
       "psyche_config_set",
-      "psyche_config_query"
+      "psyche_config_query",
+      "psyche_state_reset"
     ]
   },
   "activation": {
@@ -89,6 +90,13 @@
           "idlePerHour": { "type": "number", "minimum": 0, "maximum": 20, "default": 2 }
         }
       },
+      "initialSleepiness": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 0,
+        "description": "新会话的初始困倦值（0=完全清醒）；psyche_state_reset 也还原到此值。"
+      },
       "randomEventsEnabled": { "type": "boolean", "default": true },
       "randomEvents": {
         "type": "array",
@@ -155,14 +163,6 @@
             "note": { "type": "string" }
           },
           "required": ["title", "start", "end"]
-        }
-      },
-      "testing": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "timeScale": { "type": "number", "minimum": 0.1, "maximum": 3600, "default": 1 },
-          "moodDebounceMinutes": { "type": "number", "minimum": 0.05, "maximum": 1440, "default": 2 }
         }
       }
     }

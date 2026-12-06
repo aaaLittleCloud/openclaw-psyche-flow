@@ -54,7 +54,7 @@ test('advanceSessionState：完整推进 updatedAt/sleepinessAt 前进到 now，
   const s = baseState();
   // 初始非平静情绪较大，半衰期 4h 的 joy，经过 1 小时会衰减
   s.emotions = normalizeEmotions({ joy: 0.6, sadness: 0, anger: 0, calm: 0.2, fear: 0, disgust: 0, surprise: 0.1, contempt: 0.1 });
-  const out = advanceSessionState(s, cfg, WORK_ITEM, TUE_1803, TZ);
+  const out = advanceSessionState(s, WORK_ITEM, TUE_1803, TZ);
   assert.equal(out.updatedAt, TUE_1803);
   assert.equal(out.sleepinessAt, TUE_1803);
   // joy 经过 1 小时指数衰减（半衰期 4h → 乘 2^(-1/4)≈0.84，且因 calm=余量再归一，joy 会再被压缩）
@@ -69,7 +69,7 @@ test('advanceSessionState：掷骰使用会话级 randomEvents（非 config 模�
   ];
   s.randomEventsEnabled = true;
   // 每分钟都触发（probability=1），18:03 会命中
-  const out = advanceSessionState(s, cfg, [], TUE_1803, TZ);
+  const out = advanceSessionState(s, [], TUE_1803, TZ);
   assert.equal(out.activeEffects.length, 1, '自定义会话级事件应触发并产生效果');
   assert.equal(out.activeEffects[0].name, '自定义');
 });
@@ -80,7 +80,7 @@ test('advanceSessionState：randomEventsEnabled=false 时不掷骰', () => {
     { id: 'x', name: 'x', text: 'x', cron: '* * * * *', probability: 1, cooldownDays: 0, durationMinutes: 60, sleepinessDelta: 10, emotionDeltas: {}, exclusiveGroup: '' },
   ];
   s.randomEventsEnabled = false;
-  const out = advanceSessionState(s, cfg, [], TUE_1803, TZ);
+  const out = advanceSessionState(s, [], TUE_1803, TZ);
   assert.equal(out.activeEffects.length, 0);
 });
 
@@ -94,12 +94,20 @@ test('defaultSessionState：会话级 scheduleTypes 默认七类（睡眠/休息
   assert.equal(s.scheduleTypes.find((t) => t.id === 'normal').sleepinessPerHour, 0);
 });
 
+test('defaultSessionState：初始困倦 = cfg.initialSleepiness，初始情绪 = baseline 归一化', () => {
+  const c = resolveConfig({ initialSleepiness: 30, emotions: { categories: [{ id: 'joy', baseline: 0.5 }] } });
+  const s = defaultSessionState('x', c);
+  assert.equal(s.sleepiness, 30);
+  assert.ok(s.emotions.joy > 0.3, '初始情绪应反映自定义 baseline');
+  assert.ok(Math.abs(Object.values(s.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-9);
+});
+
 test('advanceSessionState：使用会话级 scheduleTypes 速率（非 config 模板）', () => {
   const s = baseState();
   // 会话级把 work 速率改为 0（config 模板仍是 +6/小时）
   s.scheduleTypes = s.scheduleTypes.map((t) => (t.id === 'work' ? { ...t, sleepinessPerHour: 0 } : t));
   s.sleepiness = 10;
-  const out = advanceSessionState(s, cfg, WORK_ITEM, TUE_1803, TZ);
+  const out = advanceSessionState(s, WORK_ITEM, TUE_1803, TZ);
   // work 进行中 1 小时，会话级速率 0 → 困倦保持 10（若误用 config 模板 +6 会变成 16）
   assert.equal(out.sleepiness, 10);
 });

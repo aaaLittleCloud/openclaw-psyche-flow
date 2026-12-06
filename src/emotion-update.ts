@@ -66,24 +66,27 @@ export function scheduleEmotionUpdate(
   getConfig: () => ResolvedConfig,
   infer: InferFn,
   sessionKey: string,
+  agentId: string | undefined,
   exchange: string,
 ): void {
-  const cfg = getConfig();
-  const emo = cfg.emotions;
-  if (emo.updateEnabled !== true) return;
   if (exchange.trim() === '') return;
   const now = Date.now();
 
   void (async () => {
     try {
-      const state = await store.get(sessionKey);
-      const debounceMs = clamp(emo.debounceMinutes, 0.05, 1440) * 60_000;
-      const last = state.lastMoodUpdate && Number.isFinite(state.lastMoodUpdate.at) ? state.lastMoodUpdate.at : 0;
-      if (last > 0 && now - last < debounceMs) return;
-
-      // 防重入占位：立即写 lastMoodUpdate.at 并落盘
-      state.lastMoodUpdate = { at: now, reason: '' };
-      await store.set(sessionKey, state);
+      // 阶段 1（持锁）：检查开关与防抖，写入防重入占位；返回情绪更新参数快照。
+      const emo = await store.withSessionLock(sessionKey, async () => {
+        const state = await store.get(sessionKey);
+        const cfg = state.emotionUpdate;
+        if (!cfg || cfg.updateEnabled !== true) return null;
+        const debounceMs = clamp(cfg.debounceMinutes, 0.05, 1440) * 60_000;
+        const last = state.lastMoodUpdate && Number.isFinite(state.lastMoodUpdate.at) ? state.lastMoodUpdate.at : 0;
+        if (last > 0 && now - last < debounceMs) return null;
+        state.lastMoodUpdate = { at: now, reason: '' };
+        await store.set(sessionKey, state);
+        return { ...cfg };
+      });
+      if (!emo) return;
 
       const timeoutMs = clamp(emo.timeoutMs, 1000, 60000);
       const controller = new AbortController();
@@ -91,7 +94,7 @@ export function scheduleEmotionUpdate(
       let text = '';
       try {
         const res = await infer({
-          agentId: cfg.defaultAgentId,
+          agentId: agentId && agentId.trim() !== '' ? agentId.trim() : getConfig().defaultAgentId,
           message: exchange,
           extraSystemPrompt: EMOTION_PROMPT,
           timeoutMs,
@@ -112,15 +115,18 @@ export function scheduleEmotionUpdate(
       }
       if (parsed.confidence < emo.minConfidence) return;
 
-      const fresh = await store.get(sessionKey);
-      const adv = advanceEmotions(fresh.emotionCategories, fresh.emotions, fresh.updatedAt, Date.now());
-      const mixed = blendToward(adv.values, parsed.values, emo.blend);
-      fresh.emotions = normalizeEmotions(mixed);
-      fresh.updatedAt = Date.now();
-      fresh.lastMoodUpdate = { at: Date.now(), reason: '' };
-      if (!Array.isArray(fresh.moodHistory)) fresh.moodHistory = [];
-      fresh.moodHistory.unshift({ at: Date.now(), reason: '' });
-      await store.set(sessionKey, fresh);
+      // 阶段 2（持锁）：应用情绪更新（读最新、推进、混合、写回），与困倦消耗串行。
+      await store.withSessionLock(sessionKey, async () => {
+        const fresh = await store.get(sessionKey);
+        const adv = advanceEmotions(fresh.emotionCategories, fresh.emotions, fresh.updatedAt, Date.now());
+        const mixed = blendToward(adv.values, parsed.values, emo.blend);
+        fresh.emotions = normalizeEmotions(mixed);
+        fresh.updatedAt = Date.now();
+        fresh.lastMoodUpdate = { at: Date.now(), reason: '' };
+        if (!Array.isArray(fresh.moodHistory)) fresh.moodHistory = [];
+        fresh.moodHistory.unshift({ at: Date.now(), reason: '' });
+        await store.set(sessionKey, fresh);
+      });
     } catch (error) {
       console.warn('psyche-flow: emotion update failed', error);
     }

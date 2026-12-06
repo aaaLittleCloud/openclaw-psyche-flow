@@ -2,7 +2,7 @@
  * openclaw-psyche-flow — 注入块组装（对应 DSH 版 lib/budget.mjs，已裁去 persona/memory 段落）。
  *
  * 固定顺序：时间/活动 → 心情 → 今日状态（效果）→ 接下来的安排 → 困倦感软引导（指令）。
- * 输出恒 ≤ config.budgetChars；字符数按 [...str].length 计。纯函数，不修改入参。
+ * 输出恒 ≤ state.budgetChars；字符数按 [...str].length 计。纯函数，不修改入参。
  */
 import { clamp } from './utils.js';
 import {
@@ -12,7 +12,6 @@ import { advanceEmotions, topEmotions } from './emotions.js';
 import { advanceSleepiness } from './energy.js';
 import { activeEvents } from './events.js';
 import type { SessionState } from './types.js';
-import type { ResolvedConfig } from './config.js';
 
 const clen = (s: string): number => [...s].length;
 
@@ -109,18 +108,17 @@ export function buildInjection(parts: InjectionParts): string {
 
 /**
  * 组装完整注入块（before_prompt_build 唯一调用入口）。内部推进情绪分布/困倦感（取快照，不落盘）；
- * 输出恒 ≤ config.budgetChars；纯函数：不修改传入的 state。
+ * 输出恒 ≤ state.budgetChars；纯函数：不修改传入的 state。
  */
 export function renderInjection(
   state: SessionState,
-  config: ResolvedConfig,
   scheduleItems: unknown,
   now: unknown,
-  timezone: unknown,
 ): string {
   const items = sanitizeScheduleItems(scheduleItems);
   const to = Number.isFinite(now as number) ? Number(now) : Date.now();
-  const zone = typeof timezone === 'string' && timezone.trim() !== '' ? timezone : config.timezone;
+  // 会话级时区（sanitizeSessionState 保证合法）。
+  const zone = state.timezone;
 
   const advanced = advanceEmotions(state.emotionCategories, state.emotions, state.updatedAt, to);
   const sleepinessRes = advanceSleepiness(
@@ -133,7 +131,7 @@ export function renderInjection(
   );
   const typeNames = Object.fromEntries(state.scheduleTypes.map((d) => [d.id, d.name]));
 
-  const t = timeInZone(roundTime(to, config.refreshMinutes), zone);
+  const t = timeInZone(roundTime(to, state.refreshMinutes), zone);
   const timeLabel = `现在是 ${t.weekdayName} ${t.hhmm}（${zone}）。`;
 
   const ca = currentActivity(items, to, zone);
@@ -161,6 +159,6 @@ export function renderInjection(
     effectsText,
     scheduleText,
     instructionText,
-    maxChars: config.budgetChars,
+    maxChars: state.budgetChars,
   });
 }

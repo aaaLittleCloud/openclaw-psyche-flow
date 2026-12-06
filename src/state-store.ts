@@ -6,6 +6,7 @@
  */
 import { defaultSessionState, sanitizeSessionState } from './state.js';
 import type { SessionState } from './types.js';
+import type { ResolvedConfig } from './config.js';
 
 /** 会话态存储键前缀。 */
 export const SESSION_KEY_PREFIX = 'session:';
@@ -14,12 +15,14 @@ const WRITE_TIMEOUT_MS = 1500;
 /** 缓存上限（LRU 近似：超出时清空最旧一半）。 */
 const CACHE_MAX = 64;
 
-/** 与 api.runtime.state.openKeyedStoreV2<SessionState> 相容的最小接口。 */
-export interface SessionStoreBackend {
-  lookup(key: string): Promise<SessionState | undefined>;
-  register(key: string, value: SessionState): Promise<void>;
-  registerIfAbsent(key: string, value: SessionState): Promise<boolean>;
+/** 与 api.runtime.state.openKeyedStoreV2<T> 相容的最小接口。 */
+export interface KeyedStoreBackend<T> {
+  lookup(key: string): Promise<T | undefined>;
+  register(key: string, value: T): Promise<void>;
+  registerIfAbsent(key: string, value: T): Promise<boolean>;
 }
+
+export type SessionStoreBackend = KeyedStoreBackend<SessionState>;
 
 export function sessionKeyOf(sessionKey: unknown): string {
   return `${SESSION_KEY_PREFIX}${String(sessionKey ?? '')}`;
@@ -29,9 +32,12 @@ export function sessionKeyOf(sessionKey: unknown): string {
 export class SessionStateStore {
   private readonly backend: SessionStoreBackend;
   private readonly cache = new Map<string, SessionState>();
+  private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly getTemplate?: () => ResolvedConfig | null | undefined;
 
-  constructor(backend: SessionStoreBackend) {
+  constructor(backend: SessionStoreBackend, getTemplate?: () => ResolvedConfig | null | undefined) {
     this.backend = backend;
+    this.getTemplate = getTemplate;
   }
 
   /** 同步读取缓存（before_prompt_build 注入链路专用）；未命中返回 undefined。 */
@@ -47,10 +53,10 @@ export class SessionStateStore {
     let state: SessionState;
     try {
       const raw = await this.backend.lookup(key);
-      state = raw ? sanitizeSessionState(raw) : defaultSessionState(sessionKey);
+      state = raw ? sanitizeSessionState(raw) : defaultSessionState(sessionKey, this.getTemplate?.());
     } catch (error) {
       console.warn('psyche-flow: state lookup failed; using defaults', error);
-      state = defaultSessionState(sessionKey);
+      state = defaultSessionState(sessionKey, this.getTemplate?.());
     }
     this.cachePut(key, state);
     return state;
@@ -80,5 +86,17 @@ export class SessionStateStore {
       for (const k of keys) this.cache.delete(k);
     }
     this.cache.set(key, value);
+  }
+
+  /**
+   * 同一会话键的读-改-写串行锁：fn 内可安全 get→改→set，不会被同键的并发操作交错覆盖。
+   * 前一次操作失败不阻断后续（链尾吞错）；返回 fn 的 Promise 结果。
+   */
+  async withSessionLock<T>(sessionKey: string, fn: () => Promise<T>): Promise<T> {
+    const key = sessionKeyOf(sessionKey);
+    const prev = this.locks.get(key) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    this.locks.set(key, run.then(() => undefined, () => undefined));
+    return run;
   }
 }

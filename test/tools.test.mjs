@@ -1,0 +1,117 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createTools } from '../src/tools.ts';
+import { SessionStateStore } from '../src/state-store.ts';
+import { resolveConfig } from '../src/config.ts';
+import { defaultSessionState } from '../src/state.ts';
+
+/** 内存版 backend，验证 store 读写链路。 */
+function makeStore(cfg) {
+  const mem = new Map();
+  const backend = {
+    lookup: async (key) => mem.get(key),
+    register: async (key, value) => { mem.set(key, value); },
+    registerIfAbsent: async (key, value) => { if (mem.has(key)) return false; mem.set(key, value); return true; },
+  };
+  const store = new SessionStateStore(backend, () => cfg);
+  return { store, mem };
+}
+
+const CTX = { agentId: 'main', sessionKey: 'agent:main', sessionId: 's1' };
+
+test('configSet scope=session 改 emotions.updateEnabled 不丢失自定义 categories', async () => {
+  const cfg = resolveConfig({
+    whitelist: ['main'],
+    emotions: { categories: [{ id: 'joy', name: '愉悦', halfLifeHours: 2, baseline: 0.5 }] },
+  });
+  const { store, mem } = makeStore(cfg);
+  await store.set('agent:main', defaultSessionState('s1', cfg));
+  let currentCfg = cfg;
+  const tools = createTools(
+    { store, getConfig: () => currentCfg, setConfig: (n) => { currentCfg = n; } },
+    CTX,
+  );
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+  const res = await configSet.execute('c1', { scope: 'session', patch: { emotions: { updateEnabled: false } } });
+  assert.equal(res.details.ok, true);
+  const st = mem.get('session:agent:main');
+  assert.equal(st.emotionUpdate.updateEnabled, false);
+  assert.equal(st.emotionCategories.find((c) => c.id === 'joy').baseline, 0.5, '自定义 baseline 不应被回退默认 0.06');
+});
+
+test('configSet scope=template 改 scheduleTypes 按 id 增量合并（不丢其它 id 速率）', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], scheduleTypes: [{ id: 'work', sleepinessPerHour: 3 }] });
+  const { store } = makeStore(cfg);
+  let currentCfg = cfg;
+  const tools = createTools(
+    { store, getConfig: () => currentCfg, setConfig: (n) => { currentCfg = n; } },
+    CTX,
+  );
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+  const res = await configSet.execute('c1', { scope: 'template', patch: { scheduleTypes: [{ id: 'sport', sleepinessPerHour: 10 }] } });
+  assert.equal(res.details.ok, true);
+  assert.equal(currentCfg.scheduleTypes.find((t) => t.id === 'work').sleepinessPerHour, 3, 'work 速率应保留');
+  assert.equal(currentCfg.scheduleTypes.find((t) => t.id === 'sport').sleepinessPerHour, 10, 'sport 速率应更新');
+});
+
+test('psyche_state_reset 用真实 sessionId 构造默认态，并还原模板的初始困倦与初始情绪', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], initialSleepiness: 25, emotions: { categories: [{ id: 'joy', baseline: 0.5 }] } });
+  const { store, mem } = makeStore(cfg);
+  await store.set('agent:main', { ...defaultSessionState('OLD-ID', cfg), sleepiness: 80, emotions: { calm: 1, joy: 0, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0 } });
+  const tools = createTools(
+    { store, getConfig: () => cfg, setConfig: () => {} },
+    CTX,
+  );
+  const reset = tools.find((t) => t.name === 'psyche_state_reset');
+  const res = await reset.execute('c1', {});
+  assert.equal(res.details.ok, true);
+  const st = mem.get('session:agent:main');
+  assert.equal(st.sessionId, 's1', 'reset 应保留真实 sessionId 而非 sessionKey');
+  assert.equal(st.sleepiness, 25, 'reset 后困倦应回到模板 initialSleepiness');
+  assert.ok(st.emotions.joy > 0.3, 'reset 后初始情绪应来自模板 baseline 归一化');
+});
+
+test('psyche_state_reset scope=emotions 只重置情绪，不动困倦/日程/事件', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], initialSleepiness: 10 });
+  const { store, mem } = makeStore(cfg);
+  const s = defaultSessionState('s1', cfg);
+  s.emotions = { joy: 0.5, sadness: 0, anger: 0, calm: 0.5, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
+  s.moodHistory = [{ at: Date.now(), reason: 'x' }];
+  s.sleepiness = 60;
+  s.sleepinessAt = Date.now();
+  s.scheduleItems = [{ id: 'd1', title: '吃饭', weekday: 1, start: '12:00', end: '13:00', type: 'normal', note: '' }];
+  s.activeEffects = [{ eventId: 'e', id: 'x', name: 'n', text: 't', endsAt: Date.now() + 1000 }];
+  await store.set('agent:main', s);
+
+  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
+  const reset = tools.find((t) => t.name === 'psyche_state_reset');
+  const res = await reset.execute('c1', { scope: 'emotions' });
+  assert.equal(res.details.ok, true);
+  const st = mem.get('session:agent:main');
+  assert.ok(Math.abs(st.emotions.calm - 0.8) < 1e-9, '情绪应还原到默认基线');
+  assert.deepEqual(st.moodHistory, [], '情绪历史应清空');
+  assert.equal(st.sleepiness, 60, '困倦应保持不变');
+  assert.equal(st.scheduleItems.length, 1, '日程应保持不变');
+  assert.equal(st.activeEffects.length, 1, '事件效果应保持不变');
+});
+
+test('psyche_state_reset scope=config 只重置配置参数，不动情绪/困倦/日程', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], timezone: 'Asia/Shanghai', budgetChars: 1200 });
+  const { store, mem } = makeStore(cfg);
+  const s = defaultSessionState('s1', cfg);
+  s.timezone = 'UTC';
+  s.budgetChars = 3000;
+  s.sleepiness = 70;
+  s.emotions = { joy: 0.4, sadness: 0, anger: 0, calm: 0.6, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
+  await store.set('agent:main', s);
+
+  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
+  const reset = tools.find((t) => t.name === 'psyche_state_reset');
+  const res = await reset.execute('c1', { scope: 'config' });
+  assert.equal(res.details.ok, true);
+  const st = mem.get('session:agent:main');
+  assert.equal(st.timezone, 'Asia/Shanghai', '时区应还原模板');
+  assert.equal(st.budgetChars, 1200, '注入预算应还原模板');
+  assert.equal(st.sleepiness, 70, '困倦应保持不变');
+  assert.ok(Math.abs(st.emotions.calm - 0.6) < 1e-9, '情绪分布应保持不变');
+});

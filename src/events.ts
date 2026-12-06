@@ -8,7 +8,7 @@
  * forceRoll 忽略 cron/probability/每分钟闸/冷却，直接应用。全部返回新 state，不修改入参。
  */
 import crypto from 'node:crypto';
-import { clamp } from './utils.js';
+import { clamp, sanitizeInlineText } from './utils.js';
 import { timeInZone, isValidTimezone } from './schedule.js';
 import { applyEmotionDeltas, EMOTION_IDS } from './emotions.js';
 import type { RandomEvent, RandomEventsConfigLike, SessionState, ActiveEffect } from './types.js';
@@ -159,10 +159,11 @@ export function sanitizeEvents(raw: unknown): RandomEvent[] {
     const group = typeof item.exclusiveGroup === 'string' ? item.exclusiveGroup.trim() : '';
     out.push({
       id,
-      name: typeof item.name === 'string' && item.name.trim() !== ''
-        ? [...item.name.trim()].slice(0, 50).join('')
-        : id,
-      text: typeof item.text === 'string' ? [...item.text].slice(0, 200).join('') : '',
+      name: (() => {
+        const n = sanitizeInlineText(item.name, 50);
+        return n !== '' ? n : id;
+      })(),
+      text: sanitizeInlineText(item.text, 200),
       cron: normalizedCron(item),
       probability,
       cooldownDays: num(item.cooldownDays, DEFAULT_EVENT_VALUES.cooldownDays, 0, 30),

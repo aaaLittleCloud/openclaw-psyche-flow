@@ -48,12 +48,10 @@ export function applyActivityEmotionDrift(
  */
 export function advanceSessionState(
   state: SessionState,
-  config: ResolvedConfig,
   scheduleItems: ScheduleItem[],
   now: number,
   timezone: string,
 ): SessionState {
-  void config; // scheduleTypes 已会话化（state.scheduleTypes），config 保留签名兼容、暂不参与推进
   const prevUpdatedAt = Number.isFinite(state.updatedAt) ? state.updatedAt : now;
 
   const advM = advanceEmotions(state.emotionCategories, state.emotions, state.updatedAt, now);

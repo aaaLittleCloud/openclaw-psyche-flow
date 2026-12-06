@@ -5,9 +5,9 @@
  * 本模块只负责「默认值 + 深合并 + 钳制 + 绝不 throw」。会话态另见 state.ts。
  */
 import { deepClone, deepFreeze, clamp } from './utils.js';
-import { sanitizeEmotionConfig, type EmotionCategory } from './emotions.js';
+import { sanitizeEmotionConfig, EMOTION_IDS, type EmotionCategory } from './emotions.js';
 import { sanitizeSleepinessCfg, type SleepinessCfg, type ScheduleTypeDef } from './energy.js';
-import { sanitizeScheduleItems, type ScheduleItem, type ScheduleType } from './schedule.js';
+import { sanitizeScheduleItems, isValidTimezone, type ScheduleItem, type ScheduleType } from './schedule.js';
 import { sanitizeEvents, type RandomEvent } from './events.js';
 
 /** 白名单数量上限。 */
@@ -18,17 +18,6 @@ function num(v: unknown, def: number, min: number, max: number): number {
   const n = Number(v);
   if (!Number.isFinite(n)) return def;
   return clamp(n, min, max);
-}
-
-/** 时区字符串合法性（Intl 校验，非法返回 false）。 */
-function isValidTimezone(tz: unknown): boolean {
-  if (typeof tz !== 'string' || tz.trim() === '') return false;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** §2 默认配置（深冻结；resolveConfig 先深拷贝再合并）。 */
@@ -57,6 +46,7 @@ export const DEFAULTS = deepFreeze({
     ] as EmotionCategory[],
   },
   sleepinessCfg: { drainPerReplyChar: 0.01, idlePerHour: 2 } as SleepinessCfg,
+  initialSleepiness: 0,
   scheduleTypes: [
     {
       id: 'sleep', name: '睡眠', sleepinessPerHour: -12,
@@ -103,7 +93,6 @@ export const DEFAULTS = deepFreeze({
     },
   ] as RandomEvent[],
   scheduleItems: [] as ScheduleItem[],
-  testing: { timeScale: 1, moodDebounceMinutes: 2 },
 });
 
 /** 运行时解析后的完整配置（全局部分；会话态在 state.ts）。 */
@@ -116,11 +105,11 @@ export interface ResolvedConfig {
   refreshMinutes: number;
   emotions: ReturnType<typeof sanitizeEmotionConfig>;
   sleepinessCfg: SleepinessCfg;
+  initialSleepiness: number;
   scheduleTypes: ScheduleTypeDef[];
   scheduleItems: ScheduleItem[];
   randomEventsEnabled: boolean;
   randomEvents: RandomEvent[];
-  testing: { timeScale: number; moodDebounceMinutes: number };
 }
 
 const VALID_TYPES: ScheduleType[] = ['normal', 'sleep', 'rest', 'work', 'sport', 'social', 'leisure'];
@@ -143,6 +132,8 @@ export function sanitizeScheduleTypes(raw: unknown): ScheduleTypeDef[] {
       const bias: Record<string, number> = {};
       if (item.emotionBias && typeof item.emotionBias === 'object' && !Array.isArray(item.emotionBias)) {
         for (const [k, v] of Object.entries(item.emotionBias as Record<string, unknown>)) {
+          // 仅保留 8 类情绪键（与 sanitizeEvents 的 emotionDeltas 口径一致），并规避 __proto__/constructor 等污染键。
+          if (!EMOTION_IDS.includes(k as (typeof EMOTION_IDS)[number])) continue;
           const n = Number(v);
           if (Number.isFinite(n)) bias[k] = clamp(n, 0, 1);
         }
@@ -191,10 +182,6 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     ? r.emotions as Record<string, unknown>
     : {};
 
-  const testingRaw = (r.testing && typeof r.testing === 'object' && !Array.isArray(r.testing))
-    ? r.testing as Record<string, unknown>
-    : {};
-
   return {
     allSessions: typeof r.allSessions === 'boolean' ? r.allSessions : DEFAULTS.allSessions,
     whitelist,
@@ -206,13 +193,10 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     refreshMinutes: Math.round(num(r.refreshMinutes, DEFAULTS.refreshMinutes, 1, 60)),
     emotions: sanitizeEmotionConfig({ ...emoRaw, categories: emoRaw.categories ?? DEFAULTS.emotions.categories }),
     sleepinessCfg: sanitizeSleepinessCfg(r.sleepinessCfg !== undefined ? r.sleepinessCfg : r.energy),
+    initialSleepiness: Math.round(num(r.initialSleepiness, DEFAULTS.initialSleepiness, 0, 100)),
     scheduleTypes: sanitizeScheduleTypes(r.scheduleTypes),
     scheduleItems: sanitizeScheduleItems(r.scheduleItems),
     randomEventsEnabled: typeof r.randomEventsEnabled === 'boolean' ? r.randomEventsEnabled : DEFAULTS.randomEventsEnabled,
     randomEvents,
-    testing: {
-      timeScale: num(testingRaw.timeScale, DEFAULTS.testing.timeScale, 0.1, 3600),
-      moodDebounceMinutes: num(testingRaw.moodDebounceMinutes, DEFAULTS.testing.moodDebounceMinutes, 0.05, 1440),
-    },
   };
 }

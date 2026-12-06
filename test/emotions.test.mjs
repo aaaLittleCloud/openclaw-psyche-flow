@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   EMOTION_IDS, EMOTION_NAMES, DEFAULT_EMOTIONS, sanitizeEmotionConfig,
   advanceEmotions, normalizeEmotions, applyEmotionDeltas, topEmotions,
-  blendToward, parseConfidence,
+  blendToward, parseConfidence, baselineEmotions,
 } from '../src/emotions.ts';
 
 const H = 3600e3;
@@ -205,4 +205,13 @@ test('normalizeEmotions / applyEmotionDeltas：输出仅含 EMOTION_IDS 8 键（
   assert.equal(a.bogus, undefined);
   assert.equal(a.extra, undefined);
   assert.ok(Math.abs(sum(a) - 1) < 1e-9);
+});
+
+test('baselineEmotions：默认类别 → DEFAULT_EMOTIONS；自定义 baseline 改变初始分布且和恒 1', () => {
+  assert.deepEqual(baselineEmotions(null), DEFAULT_EMOTIONS());
+  assert.deepEqual(baselineEmotions(DEFAULT_CATS), DEFAULT_EMOTIONS());
+  const out = baselineEmotions([{ id: 'joy', baseline: 0.5, halfLifeHours: 4 }]);
+  assert.ok(Math.abs(sum(out) - 1) < 1e-9, '归一化和恒 1');
+  assert.ok(out.joy > 0.3, '自定义 joy baseline 应显著抬高初始 joy 占比');
+  assert.ok(out.calm < 0.8, 'calm 占比应被 joy 稀释');
 });

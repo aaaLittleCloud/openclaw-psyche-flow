@@ -21,15 +21,20 @@ export interface InjectionDecision {
   sessionKey?: string;
 }
 
-/** 解析 agentId：显式 agentId → sessionKey（形如 agent:xxx 时截取）→ 默认。 */
-export function resolveAgentId(ctx: AgentContextLike, config: ResolvedConfig): string | undefined {
+/** 严格解析 agentId：显式 agentId → sessionKey（形如 agent:xxx 时取冒号后的 xxx）；取不到返回 undefined（不落到默认）。 */
+function resolveAgentIdStrict(ctx: AgentContextLike): string | undefined {
   if (ctx.agentId && ctx.agentId.trim() !== '') return ctx.agentId.trim();
   const sk = ctx.sessionKey;
   if (typeof sk === 'string' && sk.includes(':')) {
-    const first = sk.slice(0, sk.indexOf(':'));
-    if (first.trim() !== '') return first.trim();
+    const id = sk.slice(sk.indexOf(':') + 1).trim();
+    if (id !== '') return id;
   }
-  return config.defaultAgentId;
+  return undefined;
+}
+
+/** 解析 agentId：显式 agentId → sessionKey（形如 agent:xxx 时截取）→ 默认。 */
+export function resolveAgentId(ctx: AgentContextLike, config: ResolvedConfig): string | undefined {
+  return resolveAgentIdStrict(ctx) ?? config.defaultAgentId;
 }
 
 /** 解析会话标识（键给 openKeyedStoreV2 用）：优先 sessionKey，其次 sessionId，最后 agentId。 */
@@ -63,12 +68,21 @@ export function authorizeInjection(ctx: AgentContextLike, config: ResolvedConfig
   };
 }
 
-/** 工具门控：白名单（或 allSessions）内才允许调用。 */
+/**
+ * 工具门控（fail-closed）：必须能从可信上下文解析出真实 agentId（不再回退默认值），
+ * 白名单（或 allSessions）内才允许；会话键优先 sessionKey → sessionId → agentId。
+ */
 export function authorizeTool(ctx: AgentContextLike, config: ResolvedConfig): InjectionDecision {
-  const agentId = resolveAgentId(ctx, config);
-  if (!agentId) return { allowed: false, reason: 'missing agentId' };
+  const agentId = resolveAgentIdStrict(ctx);
+  if (!agentId) return { allowed: false, reason: 'missing agentId/sessionKey' };
   if (!config.allSessions && !config.whitelist.includes(agentId)) {
     return { allowed: false, reason: `agent ${agentId} not in whitelist` };
   }
-  return { allowed: true, reason: 'ok', agentId, sessionKey: resolveSessionKey(ctx, config) };
+  const sessionKey =
+    ctx.sessionKey && ctx.sessionKey.trim() !== ''
+      ? ctx.sessionKey.trim()
+      : ctx.sessionId && ctx.sessionId.trim() !== ''
+        ? ctx.sessionId.trim()
+        : agentId;
+  return { allowed: true, reason: 'ok', agentId, sessionKey };
 }

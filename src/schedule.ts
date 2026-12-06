@@ -6,6 +6,7 @@
  * 时间一律毫秒时间戳；timezone 非法回退系统时区（Intl.DateTimeFormat 实现）。
  */
 import crypto from 'node:crypto';
+import { sanitizeInlineText } from './utils.js';
 
 export type ScheduleType = 'normal' | 'sleep' | 'rest' | 'work' | 'sport' | 'social' | 'leisure';
 
@@ -129,7 +130,7 @@ export function validateEntry(entry: unknown, partial = false, opts: ValidateEnt
   if (partial && !result.id) return { ok: false, error: 'update/remove 必须提供 id' };
 
   if (has('title')) {
-    const s = typeof e.title === 'string' ? e.title.trim() : '';
+    const s = typeof e.title === 'string' ? sanitizeInlineText(e.title) : '';
     if (s === '') problems.push('标题不能为空');
     else if ([...s].length > 100) problems.push('标题不能超过 100 字');
     else result.title = s;
@@ -170,7 +171,7 @@ export function validateEntry(entry: unknown, partial = false, opts: ValidateEnt
   } else if (!partial) result.type = 'normal';
 
   if (has('note')) {
-    const s = typeof e.note === 'string' ? e.note.trim() : '';
+    const s = typeof e.note === 'string' ? sanitizeInlineText(e.note) : '';
     if ([...s].length > 200) problems.push('备注不能超过 200 字');
     else result.note = s;
   } else if (!partial) result.note = '';

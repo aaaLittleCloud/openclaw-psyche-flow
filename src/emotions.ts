@@ -116,6 +116,15 @@ export interface EmotionConfig {
   categories: EmotionCategory[];
 }
 
+/** 会话级情绪更新参数（不含 categories；类别配置见 SessionState.emotionCategories）。 */
+export interface EmotionUpdateCfg {
+  updateEnabled: boolean;
+  blend: number;
+  debounceMinutes: number;
+  timeoutMs: number;
+  minConfidence: number;
+}
+
 export function sanitizeEmotionConfig(raw: unknown): EmotionConfig {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
   let categories: EmotionCategory[];
@@ -151,7 +160,6 @@ export function sanitizeEmotionConfig(raw: unknown): EmotionConfig {
   return {
     updateEnabled: typeof r.updateEnabled === 'boolean' ? r.updateEnabled : true,
     blend: num(r.blend, 0.6, 0, 1),
-    // 下限放宽到 0.05（测试模式/虚拟时钟下支持亚分钟 debounce；保留旧字段向后兼容）
     debounceMinutes: num(r.debounceMinutes, 2, 0.05, 1440),
     timeoutMs: Math.round(num(r.timeoutMs, 8000, 1000, 60000)),
     minConfidence: num(r.minConfidence, 50, 0, 100),
@@ -177,6 +185,17 @@ export function normalizeEmotions(values: unknown): EmotionMap {
   const out = {} as Record<EmotionId, number>;
   for (const id of EMOTION_IDS) out[id] = raw[id] / sum;
   return out;
+}
+
+/**
+ * 从情绪类别配置提取回退基线并归一化为初始分布：baseline 单一数据源（既是回退目标，也是新会话初始分布）。
+ * categories 缺失/非法回退默认类别；输出恒为归一化的 8 类分布。
+ */
+export function baselineEmotions(categories: unknown): EmotionMap {
+  const cats = resolveCategories(categories);
+  const values = {} as Record<EmotionId, number>;
+  for (const id of EMOTION_IDS) values[id] = cats[id].baseline;
+  return normalizeEmotions(values);
 }
 
 /**

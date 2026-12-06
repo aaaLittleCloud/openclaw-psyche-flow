@@ -19,7 +19,15 @@ export function deepClone<T>(value: T): T {
   if (Array.isArray(value)) return value.map(deepClone) as unknown as T;
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = deepClone(v);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      // 用 defineProperty 而非 out[k]=，规避 __proto__/constructor 等键触发的原型污染。
+      Object.defineProperty(out, k, {
+        value: deepClone(v),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
     return out as T;
   }
   return value;
@@ -32,4 +40,21 @@ export function deepFreeze<T>(value: T): T {
     for (const v of Object.values(value as Record<string, unknown>)) deepFreeze(v);
   }
   return value;
+}
+
+/** 移除 Unicode 控制字符（Cc）与格式字符（Cf，含换行、零宽、bidi 覆盖符），防止注入提示词时被逃逸。 */
+const CONTROL_CHARS_RE = /\p{Cc}|\p{Cf}/gu;
+
+/**
+ * 清洗将进入提示词/上下文的用户可控文本：去控制/格式字符 + trim + 可选按字截断。
+ * 非字符串输入回空串；绝不 throw。
+ */
+export function sanitizeInlineText(input: unknown, maxChars?: number): string {
+  let s = typeof input === 'string' ? input : '';
+  s = s.replace(CONTROL_CHARS_RE, '').trim();
+  if (maxChars !== undefined && maxChars > 0) {
+    const chars = [...s];
+    if (chars.length > maxChars) s = chars.slice(0, maxChars).join('');
+  }
+  return s;
 }
