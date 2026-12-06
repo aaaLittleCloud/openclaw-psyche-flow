@@ -77,7 +77,15 @@ openclaw plugins uninstall psyche-flow --force
 
 ## 四、首次配置（最重要：白名单 + 钩子授权）
 
-打开 **设置 → 插件 → PsycheFlow**，或直接改 `openclaw.json`：
+用终端命令配置：
+
+```bash
+openclaw config set plugins.entries.psyche-flow.hooks.allowPromptInjection true
+openclaw config set plugins.entries.psyche-flow.hooks.allowConversationAccess true
+openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --json
+```
+
+也可以打开 **设置 → 插件 → PsycheFlow**，或直接改 `openclaw.json`：
 
 ```json5
 {

@@ -68,7 +68,15 @@ openclaw plugins uninstall psyche-flow --force
 
 ## 3. Settings
 
-Open **Settings → Plugins → PsycheFlow**, or edit `plugins.entries.psyche-flow.config` directly.
+Configure from the terminal:
+
+```bash
+openclaw config set plugins.entries.psyche-flow.hooks.allowPromptInjection true
+openclaw config set plugins.entries.psyche-flow.hooks.allowConversationAccess true
+openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --json
+```
+
+Or use **Settings → Plugins → PsycheFlow**, or edit `openclaw.json` directly.
 Every field is schema-validated; invalid values are rejected.
 
 ### 3.1 Activation and scope (`whitelist` / `allSessions` / `defaultAgentId`)
