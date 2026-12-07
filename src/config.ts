@@ -23,6 +23,7 @@ function num(v: unknown, def: number, min: number, max: number): number {
 /** §2 默认配置（深冻结；resolveConfig 先深拷贝再合并）。 */
 export const DEFAULTS = deepFreeze({
   allSessions: false,
+  allowSharedWrites: false,
   whitelist: [] as string[],
   defaultAgentId: 'main',
   timezone: 'Asia/Shanghai',
@@ -98,6 +99,7 @@ export const DEFAULTS = deepFreeze({
 /** 运行时解析后的完整配置（全局部分；会话态在 state.ts）。 */
 export interface ResolvedConfig {
   allSessions: boolean;
+  allowSharedWrites: boolean;
   whitelist: string[];
   defaultAgentId: string;
   timezone: string;
@@ -184,6 +186,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
 
   return {
     allSessions: typeof r.allSessions === 'boolean' ? r.allSessions : DEFAULTS.allSessions,
+    allowSharedWrites: typeof r.allowSharedWrites === 'boolean' ? r.allowSharedWrites : DEFAULTS.allowSharedWrites,
     whitelist,
     defaultAgentId: typeof r.defaultAgentId === 'string' && r.defaultAgentId.trim() !== ''
       ? r.defaultAgentId.trim()

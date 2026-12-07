@@ -40,7 +40,7 @@ test('configSet scope=session 改 emotions.updateEnabled 不丢失自定义 cate
 });
 
 test('configSet scope=template 改 scheduleTypes 按 id 增量合并（不丢其它 id 速率）', async () => {
-  const cfg = resolveConfig({ whitelist: ['main'], scheduleTypes: [{ id: 'work', sleepinessPerHour: 3 }] });
+  const cfg = resolveConfig({ whitelist: ['main'], allowSharedWrites: true, scheduleTypes: [{ id: 'work', sleepinessPerHour: 3 }] });
   const { store } = makeStore(cfg);
   let currentCfg = cfg;
   const tools = createTools(
@@ -114,4 +114,48 @@ test('psyche_state_reset scope=config 只重置配置参数，不动情绪/困�
   assert.equal(st.budgetChars, 1200, '注入预算应还原模板');
   assert.equal(st.sleepiness, 70, '困倦应保持不变');
   assert.ok(Math.abs(st.emotions.calm - 0.6) < 1e-9, '情绪分布应保持不变');
+});
+
+test('scheduleSet scope=global 默认被拒绝（allowSharedWrites=false）', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store } = makeStore(cfg);
+  let currentCfg = cfg;
+  const tools = createTools(
+    { store, getConfig: () => currentCfg, setConfig: (n) => { currentCfg = n; } },
+    CTX,
+  );
+  const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
+  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: '开会', weekday: 1, start: '09:00', end: '10:00', type: 'normal' }] });
+  assert.equal(res.details.ok, false);
+  assert.match(res.content[0].text, /allowSharedWrites/);
+  assert.equal(currentCfg.scheduleItems.length, 0, '全局日程不应被写入');
+});
+
+test('scheduleSet scope=global 开启 allowSharedWrites 后写入全局日程', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], allowSharedWrites: true });
+  const { store } = makeStore(cfg);
+  let currentCfg = cfg;
+  const tools = createTools(
+    { store, getConfig: () => currentCfg, setConfig: (n) => { currentCfg = n; } },
+    CTX,
+  );
+  const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
+  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: '开会', weekday: 1, start: '09:00', end: '10:00', type: 'normal' }] });
+  assert.equal(res.details.ok, true);
+  assert.equal(currentCfg.scheduleItems.length, 1, '全局日程应被写入');
+});
+
+test('configSet scope=template 默认被拒绝（allowSharedWrites=false）', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store } = makeStore(cfg);
+  let currentCfg = cfg;
+  const tools = createTools(
+    { store, getConfig: () => currentCfg, setConfig: (n) => { currentCfg = n; } },
+    CTX,
+  );
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+  const res = await configSet.execute('c1', { scope: 'template', patch: { timezone: 'UTC' } });
+  assert.equal(res.details.ok, false);
+  assert.match(res.content[0].text, /allowSharedWrites/);
+  assert.equal(currentCfg.timezone, 'Asia/Shanghai', '模板不应被写入');
 });

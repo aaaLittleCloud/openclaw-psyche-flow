@@ -26,3 +26,16 @@ tmp/
 refs/
 .DS_Store
 Thumbs.db
+
+# editor
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# CodeBuddy (IDE-local data, not for git)
+.codebuddy/
+
+# local inspection/scan artifacts (ClawHub / plugin inspector), not part of this repo
+clawhub-scan-*/
+clawhub-scan-*.zip
+reports/

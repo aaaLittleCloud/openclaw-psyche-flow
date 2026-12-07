@@ -48,3 +48,11 @@ test('sanitizeTemplateState：非对象/非法输入回 null', () => {
   assert.equal(sanitizeTemplateState('x'), null);
   assert.equal(sanitizeTemplateState([]), null);
 });
+
+test('allowSharedWrites 不进模板持久化（管理员开关恒来自 pluginConfig）', () => {
+  const cfg = resolveConfig({ allowSharedWrites: true, timezone: 'UTC' });
+  const t = templateFromConfig(cfg);
+  assert.equal('allowSharedWrites' in t, false, '模板不应包含 allowSharedWrites');
+  const round = sanitizeTemplateState({ allowSharedWrites: true, timezone: 'UTC' });
+  assert.equal('allowSharedWrites' in round, false, '恶意模板携带的 allowSharedWrites 也应被剥离');
+});

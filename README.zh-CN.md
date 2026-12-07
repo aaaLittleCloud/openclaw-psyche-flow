@@ -7,7 +7,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 自主维护。
 
 > [!NOTE]
-> 当前版本：0.2.0。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（92 个）。
+> 当前版本：0.2.1。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（96 个）。
 
 ---
 
@@ -23,6 +23,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 
 - agent 通过模型工具维护自己的状态，插件本身不改你的配置。
 - 白名单只能由你在 `openclaw.json` 里改，模型工具碰不到。
+- 共享状态（全局主日程与模板）只有你在 `openclaw.json` 里开启 `allowSharedWrites`（默认 false）后，模型工具才能写；否则工具只改当前会话。
 
 ---
 
@@ -34,6 +35,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 | 会截断 agent 的输出吗？ | **不会。** 困倦感只是 10 档软引导（影响语气），永不截断、永不阻止输出。 |
 | 不在白名单会受影响吗？ | **不会。** fail-closed：白名单之外的 agent 既不被注入、也不暴露工具。 |
 | 模型能给自己"提权"吗？ | **不能。** 白名单只能你在 `openclaw.json` 里改，`psyche_config_*` 工具改不了白名单。 |
+| 模型能改共享设置吗？ | **只有你显式开启才行。** `allowSharedWrites` 默认 false；`scope=global` / `scope=template` 写入会在你于 `openclaw.json` 开启它之前被拒绝。 |
 | 会写文件/改我的配置吗？ | **不会。** 状态存在宿主的 keyed store 里，插件不写文件、不越权改配置。 |
 
 ---
@@ -59,14 +61,14 @@ openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成�
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.2.0.tgz
+npm pack                       # → openclaw-psyche-flow-0.2.1.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.2.0.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.2.1.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
 
-预期：`status=loaded`、`imported=true`，两个钩子（`before_prompt_build`、`agent_end`）和六个工具。
+预期：`status=loaded`、`imported=true`，两个钩子（`before_prompt_build`、`agent_end`）和七个工具。
 
 卸载：
 
@@ -101,6 +103,7 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
         "config": {
           "whitelist": ["main"],       // 想让哪个 agent 拥有内在状态
           "allSessions": false,        // true 则对所有会话生效，忽略白名单
+          "allowSharedWrites": false,  // true 则允许 agent 通过工具写全局日程 / 模板
           "defaultAgentId": "main",
           "timezone": "Asia/Shanghai",
           "budgetChars": 1200          // 注入块硬字符预算 200–4000
@@ -118,13 +121,14 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 
 ## 五、模型工具
 
-装好并授权后，agent 会自动获得 6 个工具（也可以直接在对话里让它用）：
+装好并授权后，agent 会自动获得 7 个工具（也可以直接在对话里让它用）：
 
 | 工具 | 作用 |
 | --- | --- |
-| `psyche_schedule_set` / `psyche_schedule_query` | 维护/查询分类日程（每周循环或单次日期） |
+| `psyche_schedule_set` / `psyche_schedule_query` | 维护/查询分类日程（每周循环或单次日期；`scope=global` 需开启 `allowSharedWrites`） |
 | `psyche_event_set` / `psyche_event_query` | 维护/查询 cron 随机事件（互斥组、冷却、情绪/困倦增减） |
-| `psyche_config_set` / `psyche_config_query` | 修改/查看安全配置（时区、预算、情绪更新、困倦、随机事件、按会话的七类日程速率） |
+| `psyche_config_set` / `psyche_config_query` | 修改/查看安全配置（时区、预算、情绪更新、困倦、随机事件、按会话的七类日程速率；`scope=template` 需开启 `allowSharedWrites`） |
+| `psyche_state_reset` | 把当前会话状态重置为模板初始值（整体重置，或单独重置情绪/困倦/日程/事件/配置） |
 
 白名单是唯一工具改不了的东西。
 
@@ -136,6 +140,7 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 | --- | --- | --- |
 | `whitelist` | `[]` | 生效的 agent id（最多 10 个） |
 | `allSessions` | `false` | `true` 则对所有会话生效，忽略白名单 |
+| `allowSharedWrites` | `false` | `true` 则允许白名单 agent 通过工具写共享状态（全局日程 / 模板） |
 | `timezone` | `Asia/Shanghai` | 日程/事件/时间标签所用时区 |
 | `budgetChars` | `1200` | 注入状态块的硬字符预算 |
 | `emotions.updateEnabled` | `true` | 后台情绪自动更新开关 |
@@ -151,13 +156,13 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 ## 七、怎么确认它在工作
 
 ```bash
-npm test                                  # 80 个单元测试
+npm test                                  # 96 个单元测试
 npm run build                             # 类型检查 + 生成 dist/
 node scripts/register-smoke.mjs           # 校验注册的钩子与工具
 openclaw plugins inspect psyche-flow --runtime --json
 ```
 
-`inspect` 应显示 `hookNames` 包含 `before_prompt_build` 与 `agent_end`，以及 6 个工具名。
+`inspect` 应显示 `hookNames` 包含 `before_prompt_build` 与 `agent_end`，以及 7 个工具名。
 
 ---
 
@@ -170,6 +175,7 @@ openclaw plugins inspect psyche-flow --runtime --json
 | 钩子不生效 | `allowPromptInjection` / `allowConversationAccess` 没授权，设为 `true` |
 | 设置面板空白 | 装的是旧包：`inspect` 确认 `configSchema` 存在，必要时重装 |
 | 改了代码没反应 | 装的是快照：`npm run build && npm pack` 后重装 |
+| `scope=global` / `scope=template` 被拒绝 | `allowSharedWrites` 默认关闭；设为 `true` 才允许 agent 写共享状态 |
 
 ---
 
@@ -177,6 +183,7 @@ openclaw plugins inspect psyche-flow --runtime --json
 
 - 困倦感只做软引导（10 档语气），不截断、不阻止输出。
 - 白名单只能你改，模型无法通过工具自我提权。
+- 共享写入（`scope=global` / `scope=template`）需通过 `allowSharedWrites` 显式开启，默认关闭。
 
 ---
 

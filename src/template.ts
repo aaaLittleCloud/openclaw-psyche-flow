@@ -4,8 +4,9 @@
  * 全局模板是「所有 agent 新会话的初始值」，重置（psyche_state_reset）也还原到它。
  * 工具可改的模板字段（timezone/budgetChars/refreshMinutes/emotions/sleepinessCfg/
  * scheduleTypes/randomEventsEnabled/randomEvents）与全局主日程（scheduleItems）必须跨重启保留，
- * 因此用独立 openKeyedStoreV2 命名空间持久化；白名单 / allSessions / defaultAgentId
- * 仍由用户在 openclaw.json 管理、恒来自 api.pluginConfig，不在此持久化。
+ * 因此用独立 openKeyedStoreV2 命名空间持久化；白名单 / allSessions / defaultAgentId /
+ * allowSharedWrites（共享写管理员开关）仍由用户在 openclaw.json 管理、恒来自
+ * api.pluginConfig，不在此持久化。
  */
 import { resolveConfig, type ResolvedConfig } from './config.js';
 import type { EmotionConfig } from './emotions.js';

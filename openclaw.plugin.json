@@ -26,6 +26,11 @@
         "default": false,
         "description": "Inject into every agent instead of only the whitelisted ones."
       },
+      "allowSharedWrites": {
+        "type": "boolean",
+        "default": false,
+        "description": "Administrator opt-in that lets whitelisted agents write shared state through tools (psyche_schedule_set scope=global and psyche_config_set scope=template). When false, agents can only change their own session; the global template and master schedule stay user-managed in openclaw.json."
+      },
       "whitelist": {
         "type": "array",
         "items": { "type": "string" },

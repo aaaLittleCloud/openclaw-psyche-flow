@@ -186,12 +186,12 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   const scheduleSet: AnyTool = {
     name: 'psyche_schedule_set',
     description:
-      '添加、修改或删除日程（作息表）。默认（scope=session）只改当前会话的专属日程；scope=global 会修改所有会话共享的全局主日程，仅在用户明确要求时使用。date 支持今天起未来一年内的任意日期，可一次批量添加多条；weekday 1-7 表示每周循环。type 七类：normal 其他 / sleep 睡眠 / rest 休息 / work 工作 / sport 运动 / social 社交 / leisure 娱乐——睡眠与休息降低困倦感，工作/运动/社交/娱乐增加困倦感，各类别还会让情绪向对应状态缓慢漂移。',
+      '添加、修改或删除日程（作息表）。默认（scope=session）只改当前会话的专属日程；scope=global 会修改所有会话共享的全局主日程，且仅当管理员在 openclaw.json 开启 allowSharedWrites 后才允许使用。date 支持今天起未来一年内的任意日期，可一次批量添加多条；weekday 1-7 表示每周循环。type 七类：normal 其他 / sleep 睡眠 / rest 休息 / work 工作 / sport 运动 / social 社交 / leisure 娱乐——睡眠与休息降低困倦感，工作/运动/社交/娱乐增加困倦感，各类别还会让情绪向对应状态缓慢漂移。',
     parameters: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['add', 'update', 'remove'], description: '操作类型' },
-        scope: { type: 'string', enum: ['session', 'global'], description: 'session=当前会话专属（默认）；global=所有会话共享主日程，仅用户明确要求时使用' },
+        scope: { type: 'string', enum: ['session', 'global'], description: 'session=当前会话专属（默认）；global=所有会话共享主日程，需管理员开启 allowSharedWrites' },
         entries: {
           type: 'array',
           items: {
@@ -258,6 +258,9 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         if (cleaned.length === 0) return fail('没有可处理的条目');
 
         if (scope === 'global') {
+          if (!cfg.allowSharedWrites) {
+            return fail('scope=global 需要管理员在 openclaw.json 开启 allowSharedWrites 后才能写入全局主日程；默认只能改本会话专属日程。');
+          }
           const oldItems = cfg.scheduleItems;
           const result = applySchedule(oldItems, action as string, cleaned);
           setConfig(resolveConfig({ ...cfg, scheduleItems: result.items }));
@@ -466,11 +469,11 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_set */
   const configSet: AnyTool = {
     name: 'psyche_config_set',
-    description: '修改自己的心理状态设置。默认（scope=session）只改当前会话自己的设置；scope=template 才写入全局模板（作为新会话默认值）。可修改：timezone 时区、budgetChars 注入预算、refreshMinutes 时间粒度、randomEventsEnabled 随机事件开关、randomEvents 随机事件列表、emotions 情绪自动更新（updateEnabled/blend/debounceMinutes/timeoutMs/minConfidence/categories——categories 的 baseline 同时决定新会话初始情绪分布）、sleepinessCfg 困倦速率（drainPerReplyChar/idlePerHour）、initialSleepiness 初始困倦（scope=template 为新会话初始困倦，scope=session 为立即把当前困倦设为该值）、scheduleTypes 日程类型速率（按 id 配置 sleepinessPerHour 与 emotionBias，增量合并）。会话白名单只能由用户在 openclaw.json 管理，本工具不能修改。',
+    description: '修改自己的心理状态设置。默认（scope=session）只改当前会话自己的设置；scope=template 才写入全局模板（作为新会话默认值），且仅当管理员在 openclaw.json 开启 allowSharedWrites 后才允许。可修改：timezone 时区、budgetChars 注入预算、refreshMinutes 时间粒度、randomEventsEnabled 随机事件开关、randomEvents 随机事件列表、emotions 情绪自动更新（updateEnabled/blend/debounceMinutes/timeoutMs/minConfidence/categories——categories 的 baseline 同时决定新会话初始情绪分布）、sleepinessCfg 困倦速率（drainPerReplyChar/idlePerHour）、initialSleepiness 初始困倦（scope=template 为新会话初始困倦，scope=session 为立即把当前困倦设为该值）、scheduleTypes 日程类型速率（按 id 配置 sleepinessPerHour 与 emotionBias，增量合并）。会话白名单只能由用户在 openclaw.json 管理，本工具不能修改。',
     parameters: {
       type: 'object',
       properties: {
-        scope: { type: 'string', enum: ['session', 'template'], description: 'session=写入当前会话自己的设置（默认）；template=写入全局模板（仅作为新会话默认值）' },
+        scope: { type: 'string', enum: ['session', 'template'], description: 'session=写入当前会话自己的设置（默认）；template=写入全局模板（作为新会话默认值，需管理员开启 allowSharedWrites）' },
         patch: {
           type: 'object',
           additionalProperties: true,
@@ -507,6 +510,9 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
 
         // scope=template：写全局模板（新会话初始值）；scheduleTypes 按 id 增量合并（与工具描述一致）。
         if (scope === 'template') {
+          if (!cfg.allowSharedWrites) {
+            return fail('scope=template 需要管理员在 openclaw.json 开启 allowSharedWrites 后才能写入全局模板；默认只能改本会话自己的设置。');
+          }
           const templatePatch: Record<string, unknown> = { ...resolvedPatch };
           if (Array.isArray(templatePatch.scheduleTypes)) {
             templatePatch.scheduleTypes = mergeScheduleTypes(cfg.scheduleTypes, templatePatch.scheduleTypes);
