@@ -261,6 +261,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           if (!cfg.allowSharedWrites) {
             return fail('scope=global 需要管理员在 openclaw.json 开启 allowSharedWrites 后才能写入全局主日程；默认只能改本会话专属日程。');
           }
+          const authed = await sessionFor();
+          if (!authed) return fail('无法确定当前会话，请稍后重试');
           const oldItems = cfg.scheduleItems;
           const result = applySchedule(oldItems, action as string, cleaned);
           setConfig(resolveConfig({ ...cfg, scheduleItems: result.items }));
@@ -300,6 +302,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         let items;
         let tz = cfg.timezone;
         if (scope === 'global') {
+          const authed = await sessionFor();
+          if (!authed) return fail('无法确定当前会话，请稍后重试');
           items = cfg.scheduleItems;
         } else {
           const session = await sessionFor();
@@ -513,6 +517,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           if (!cfg.allowSharedWrites) {
             return fail('scope=template 需要管理员在 openclaw.json 开启 allowSharedWrites 后才能写入全局模板；默认只能改本会话自己的设置。');
           }
+          const authed = await sessionFor();
+          if (!authed) return fail('无法确定当前会话，请稍后重试');
           const templatePatch: Record<string, unknown> = { ...resolvedPatch };
           if (Array.isArray(templatePatch.scheduleTypes)) {
             templatePatch.scheduleTypes = mergeScheduleTypes(cfg.scheduleTypes, templatePatch.scheduleTypes);

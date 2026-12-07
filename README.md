@@ -7,8 +7,8 @@ per-turn emotion distribution, sleepiness, a classified schedule and cron random
 by the agent through model tools.
 
 > [!NOTE]
-> Version: 0.2.1. The full pipeline — emotion decay/blending, sleepiness drain, schedule drift and
-> cron random events — is unit-tested (96 tests).
+> Version: 0.2.2. The full pipeline — emotion decay/blending, sleepiness drain, schedule drift and
+> cron random events — is unit-tested (99 tests).
 
 ---
 
@@ -62,9 +62,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.2.1.tgz
+npm pack                       # → openclaw-psyche-flow-0.2.2.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.2.1.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.2.2.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
@@ -160,7 +160,7 @@ The whitelist is the one thing the tools can never change.
 ## 7. How to verify it works
 
 ```bash
-npm test                                  # 96 unit tests
+npm test                                  # 99 unit tests
 npm run build                             # type-check + emit dist/
 node scripts/register-smoke.mjs           # verify the registered hooks and tools
 openclaw plugins inspect psyche-flow --runtime --json

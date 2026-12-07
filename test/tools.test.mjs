@@ -159,3 +159,31 @@ test('configSet scope=template 默认被拒绝（allowSharedWrites=false）', as
   assert.match(res.content[0].text, /allowSharedWrites/);
   assert.equal(currentCfg.timezone, 'Asia/Shanghai', '模板不应被写入');
 });
+
+test('scheduleQuery scope=global 非白名单 agent 被拒绝（即使 allowSharedWrites=true）', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], allowSharedWrites: true });
+  const { store } = makeStore(cfg);
+  const tools = createTools(
+    { store, getConfig: () => cfg, setConfig: () => {} },
+    { agentId: 'other', sessionKey: 'agent:other', sessionId: 's2' },
+  );
+  const scheduleQuery = tools.find((t) => t.name === 'psyche_schedule_query');
+  const res = await scheduleQuery.execute('c1', { scope: 'global' });
+  assert.equal(res.details.ok, false);
+  assert.match(res.content[0].text, /无法确定当前会话/);
+});
+
+test('configSet scope=template 非白名单 agent 被拒绝（即使 allowSharedWrites=true）', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], allowSharedWrites: true });
+  const { store } = makeStore(cfg);
+  let currentCfg = cfg;
+  const tools = createTools(
+    { store, getConfig: () => currentCfg, setConfig: (n) => { currentCfg = n; } },
+    { agentId: 'other', sessionKey: 'agent:other', sessionId: 's2' },
+  );
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+  const res = await configSet.execute('c1', { scope: 'template', patch: { timezone: 'UTC' } });
+  assert.equal(res.details.ok, false);
+  assert.match(res.content[0].text, /无法确定当前会话/);
+  assert.equal(currentCfg.timezone, 'Asia/Shanghai', '模板不应被写入');
+});

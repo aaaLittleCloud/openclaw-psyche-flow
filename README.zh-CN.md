@@ -7,7 +7,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 自主维护。
 
 > [!NOTE]
-> 当前版本：0.2.1。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（96 个）。
+> 当前版本：0.2.2。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（99 个）。
 
 ---
 
@@ -61,9 +61,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成�
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.2.1.tgz
+npm pack                       # → openclaw-psyche-flow-0.2.2.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.2.1.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.2.2.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
@@ -156,7 +156,7 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 ## 七、怎么确认它在工作
 
 ```bash
-npm test                                  # 96 个单元测试
+npm test                                  # 99 个单元测试
 npm run build                             # 类型检查 + 生成 dist/
 node scripts/register-smoke.mjs           # 校验注册的钩子与工具
 openclaw plugins inspect psyche-flow --runtime --json
