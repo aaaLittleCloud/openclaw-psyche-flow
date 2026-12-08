@@ -7,7 +7,7 @@ per-turn emotion distribution, sleepiness, a classified schedule and cron random
 by the agent through model tools.
 
 > [!NOTE]
-> Version: 0.3.0. The full pipeline — emotion decay/blending, sleepiness drain, schedule drift and
+> Version: 0.4.0. The full pipeline — emotion decay/blending, sleepiness drain, schedule drift and
 > cron random events — is unit-tested (121 tests).
 
 ---
@@ -62,9 +62,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.3.0.tgz
+npm pack                       # → openclaw-psyche-flow-0.4.0.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.3.0.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.4.0.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
