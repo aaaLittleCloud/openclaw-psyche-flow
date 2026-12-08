@@ -11,7 +11,7 @@ import {
   sanitizeEvents, validateEventGroups, parseCron, type RandomEvent,
 } from './events.js';
 import { resolveConfig, sanitizeScheduleTypes, type ResolvedConfig } from './config.js';
-import { defaultSessionState } from './state.js';
+import { defaultSessionState, resolveSessionState } from './state.js';
 import type { SessionState } from './types.js';
 import type { ScheduleTypeDef } from './energy.js';
 import type { SessionStateStore } from './state-store.js';
@@ -229,7 +229,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         if (scope === 'session') {
           session = await sessionFor();
           if (!session) return fail('无法确定当前会话，请稍后重试');
-          tz = session.state.timezone;
+          tz = resolveSessionState(session.state, cfg).timezone;
         }
 
         const problems: string[] = [];
@@ -310,7 +310,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           if (!session) return fail('无法确定当前会话，请稍后重试');
           const own = session.state.scheduleItems;
           items = scope === 'session' ? own : [...cfg.scheduleItems, ...own];
-          tz = session.state.timezone;
+          tz = resolveSessionState(session.state, cfg).timezone;
         }
         let summary = formatScheduleText(items, range, Date.now(), tz);
         if (summary.trim() === '') summary = '当前没有任何日程安排。';
@@ -389,7 +389,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         if (problems.length > 0) return fail(problems.join('；'));
         if (cleaned.length === 0) return fail('没有可处理的条目');
 
-        const current = session.state.randomEvents;
+        const current = resolveSessionState(session.state, getConfig()).randomEvents;
         let items = current.slice();
         const done: RandomEvent[] = [];
         let removed = 0;
@@ -459,8 +459,9 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
       try {
         const session = await sessionFor();
         if (!session) return fail('无法确定当前会话，请稍后重试');
-        const events = session.state.randomEvents;
-        const lines = [`随机事件${session.state.randomEventsEnabled === true ? '已开启' : '已关闭'}，共 ${events.length} 个：`];
+        const resolved = resolveSessionState(session.state, getConfig());
+        const events = resolved.randomEvents;
+        const lines = [`随机事件${resolved.randomEventsEnabled === true ? '已开启' : '已关闭'}，共 ${events.length} 个：`];
         for (const ev of events) lines.push(`- ${describeEvent(ev)}`);
         if (events.length === 0) lines.push('（暂无事件。）');
         return ok(lines.join('\n'));
@@ -473,7 +474,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_set */
   const configSet: AnyTool = {
     name: 'psyche_config_set',
-    description: '修改自己的心理状态设置。默认（scope=session）只改当前会话自己的设置；scope=template 才写入全局模板（作为新会话默认值），且仅当管理员在 openclaw.json 开启 allowSharedWrites 后才允许。可修改：timezone 时区、budgetChars 注入预算、refreshMinutes 时间粒度、randomEventsEnabled 随机事件开关、randomEvents 随机事件列表、emotions 情绪自动更新（updateEnabled/blend/debounceMinutes/timeoutMs/minConfidence/categories——categories 的 baseline 同时决定新会话初始情绪分布）、sleepinessCfg 困倦速率（drainPerReplyChar/idlePerHour）、initialSleepiness 初始困倦（scope=template 为新会话初始困倦，scope=session 为立即把当前困倦设为该值）、scheduleTypes 日程类型速率（按 id 配置 sleepinessPerHour 与 emotionBias，增量合并）。会话白名单只能由用户在 openclaw.json 管理，本工具不能修改。',
+    description: '修改自己的心理状态设置。默认（scope=session）只改当前会话自己的设置；scope=template 才写入全局模板（作为新会话默认值），且仅当管理员在 openclaw.json 开启 allowSharedWrites 后才允许。可修改：timezone 时区、budgetChars 注入预算、refreshMinutes 时间粒度、randomEventsEnabled 随机事件开关、randomEvents 随机事件列表、emotions 情绪自动更新（updateEnabled/blend/debounceMinutes/timeoutMs/minConfidence/categories——categories 的 baseline 同时决定新会话初始情绪分布）、sleepinessCfg 困倦速率（drainPerReplyChar/idlePerHour）、initialSleepiness 初始困倦（scope=template 为新会话初始困倦，scope=session 为立即把当前困倦设为该值）、scheduleTypes 日程类型速率（按 id 配置 sleepinessPerHour 与 emotionBias，增量合并）、voiceOutput 语音输出开关（开启后按心情/困倦感提示本会话发语音的概率，供配了 TTS 模型的 agent 使用）。会话白名单只能由用户在 openclaw.json 管理，本工具不能修改。',
     parameters: {
       type: 'object',
       properties: {
@@ -481,7 +482,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         patch: {
           type: 'object',
           additionalProperties: true,
-          description: '要修改的配置字段（timezone/budgetChars/refreshMinutes/randomEventsEnabled/randomEvents/emotions/sleepinessCfg/scheduleTypes；scheduleTypes=日程类型速率数组，每项 {id, sleepinessPerHour(-20..20, 负向=恢复/正向=更困), emotionBias?}，按 id 增量合并；未知键会被忽略并在结果中提示）',
+          description: '要修改的配置字段（timezone/budgetChars/refreshMinutes/randomEventsEnabled/randomEvents/emotions/sleepinessCfg/scheduleTypes/voiceOutput；scheduleTypes=日程类型速率数组，每项 {id, sleepinessPerHour(-20..20, 负向=恢复/正向=更困), emotionBias?}，按 id 增量合并；未知键会被忽略并在结果中提示）',
         },
       },
       required: ['patch'],
@@ -495,7 +496,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           return fail('patch 必须是对象');
         }
         const scope = params.scope === 'template' ? 'template' : 'session';
-        const allowed = ['timezone', 'budgetChars', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'initialSleepiness', 'scheduleTypes'];
+        const allowed = ['timezone', 'budgetChars', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'initialSleepiness', 'scheduleTypes', 'voiceOutput'];
         const filtered: Record<string, unknown> = {};
         const ignored: string[] = [];
         for (const key of Object.keys(patch as Record<string, unknown>)) {
@@ -552,7 +553,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         }
         if ('sleepinessCfg' in filtered) { st.sleepinessCfg = next.sleepinessCfg; changed.push('sleepinessCfg'); }
         if ('initialSleepiness' in filtered) { st.sleepiness = next.initialSleepiness; st.sleepinessAt = Date.now(); changed.push('initialSleepiness'); }
-        if ('scheduleTypes' in filtered) { st.scheduleTypes = mergeScheduleTypes(st.scheduleTypes, filtered.scheduleTypes); changed.push('scheduleTypes'); }
+        if ('scheduleTypes' in filtered) { st.scheduleTypes = mergeScheduleTypes(resolveSessionState(st, cfg).scheduleTypes, filtered.scheduleTypes); changed.push('scheduleTypes'); }
+        if ('voiceOutput' in filtered) { st.voiceOutput = next.voiceOutput; changed.push('voiceOutput'); }
         st.updatedAt = Date.now();
         await store.set(session.sessionKey, st);
         return ok(`已更新本会话配置：${changed.join('、')}${ignored.length > 0 ? `；已忽略未知键：${ignored.join('、')}` : ''}`);
@@ -572,13 +574,14 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         const cfg = getConfig();
         const session = await sessionFor();
         if (!session) return fail('无法确定当前会话，请稍后重试');
-        const st = session.state;
+        const st = resolveSessionState(session.state, cfg);
         const lines = [
           `时区：${st.timezone}；注入预算 ${st.budgetChars} 字；时间粒度 ${st.refreshMinutes} 分钟`,
           `情绪自动更新：${st.emotionUpdate.updateEnabled ? '开启' : '关闭'}，混合比 ${Math.round(st.emotionUpdate.blend * 100)}%，置信度门槛 ${Math.round(st.emotionUpdate.minConfidence)}%`,
           `困倦感：回复每字 +${st.sleepinessCfg.drainPerReplyChar}、空闲每小时 +${st.sleepinessCfg.idlePerHour}`,
           `日程速率（正向=更困、负向=恢复）：${st.scheduleTypes.map((t) => `${t.name} ${t.sleepinessPerHour >= 0 ? '+' : ''}${t.sleepinessPerHour}`).join('、')}`,
           `随机事件：${st.randomEventsEnabled ? '开启' : '关闭'}，共 ${st.randomEvents.length} 个`,
+          `语音输出：${st.voiceOutput ? '开启' : '关闭'}`,
         ];
         const wl = cfg.allSessions ? '全部会话' : `${cfg.whitelist.length} 个会话`;
         lines.push(`白名单：${wl}（白名单仅可在 openclaw.json 修改）`);
@@ -636,15 +639,17 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           st.eventLastHit = {};
           st.eventLastMinute = {};
         } else if (scope === 'config') {
-          st.timezone = fresh.timezone;
-          st.budgetChars = fresh.budgetChars;
-          st.refreshMinutes = fresh.refreshMinutes;
-          st.emotionUpdate = fresh.emotionUpdate;
-          st.emotionCategories = fresh.emotionCategories;
-          st.sleepinessCfg = fresh.sleepinessCfg;
-          st.scheduleTypes = fresh.scheduleTypes;
-          st.randomEvents = fresh.randomEvents;
-          st.randomEventsEnabled = fresh.randomEventsEnabled;
+          // 配置覆盖字段删除即回 unset（读取时回退全局 config）。
+          delete st.timezone;
+          delete st.budgetChars;
+          delete st.refreshMinutes;
+          delete st.emotionUpdate;
+          delete st.emotionCategories;
+          delete st.sleepinessCfg;
+          delete st.scheduleTypes;
+          delete st.randomEvents;
+          delete st.randomEventsEnabled;
+          delete st.voiceOutput;
         }
         st.updatedAt = now;
         await store.set(session.sessionKey, st);

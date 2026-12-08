@@ -10,6 +10,7 @@ import { advanceEmotions, blendToward } from './emotions.js';
 import { advanceSleepiness } from './energy.js';
 import { currentActivity, type ScheduleItem } from './schedule.js';
 import { rollDailyEvents, expireEvents } from './events.js';
+import { resolveSessionState } from './state.js';
 import type { SessionState } from './types.js';
 import type { ResolvedConfig } from './config.js';
 
@@ -44,18 +45,21 @@ export function applyActivityEmotionDrift(
 
 /**
  * 完整推进（provider / before_prompt_build 唯一入口）：
- * 情绪衰减 + 困倦推进 + 活动情绪漂移 + 随机事件掷骰（会话级配置）+ 效果过期。
+ * 情绪衰减 + 困倦推进 + 活动情绪漂移 + 随机事件掷骰（会话级覆盖，回退全局）+ 效果过期。
+ * 配置覆盖字段经 resolveSessionState 回退全局 config；返回的 state 保留原始覆盖/unset 形态
+ * （`...state` 透传），不会把回退值固化为显式覆盖。
  */
 export function advanceSessionState(
   state: SessionState,
+  config: ResolvedConfig,
   scheduleItems: ScheduleItem[],
   now: number,
-  timezone: string,
 ): SessionState {
+  const resolved = resolveSessionState(state, config);
   const prevUpdatedAt = Number.isFinite(state.updatedAt) ? state.updatedAt : now;
 
-  const advM = advanceEmotions(state.emotionCategories, state.emotions, state.updatedAt, now);
-  const advE = advanceSleepiness(state, state.sleepinessCfg, scheduleItems, now, timezone, state.scheduleTypes);
+  const advM = advanceEmotions(resolved.emotionCategories, resolved.emotions, state.updatedAt, now);
+  const advE = advanceSleepiness(state, resolved.sleepinessCfg, scheduleItems, now, resolved.timezone, resolved.scheduleTypes);
 
   let next: SessionState = {
     ...state,
@@ -65,14 +69,14 @@ export function advanceSessionState(
     sleepinessAt: advE.sleepinessAt,
   };
 
-  next = applyActivityEmotionDrift(next, now, prevUpdatedAt, scheduleItems, state.scheduleTypes, timezone);
+  next = applyActivityEmotionDrift(next, now, prevUpdatedAt, scheduleItems, resolved.scheduleTypes, resolved.timezone);
 
-  // 随机事件：会话级开关与列表（对齐原版 rollView，覆盖全局 config 的模板值）
+  // 随机事件：会话级开关与列表（覆盖全局 config 的模板值）
   next = rollDailyEvents(
     next,
-    { randomEventsEnabled: next.randomEventsEnabled, randomEvents: next.randomEvents },
+    { randomEventsEnabled: resolved.randomEventsEnabled, randomEvents: resolved.randomEvents },
     now,
-    timezone,
+    resolved.timezone,
   );
   next = expireEvents(next, now);
   return next;

@@ -24,6 +24,7 @@ function num(v: unknown, def: number, min: number, max: number): number {
 export const DEFAULTS = deepFreeze({
   allSessions: false,
   allowSharedWrites: false,
+  voiceOutput: false,
   whitelist: [] as string[],
   defaultAgentId: 'main',
   timezone: 'Asia/Shanghai',
@@ -100,6 +101,7 @@ export const DEFAULTS = deepFreeze({
 export interface ResolvedConfig {
   allSessions: boolean;
   allowSharedWrites: boolean;
+  voiceOutput: boolean;
   whitelist: string[];
   defaultAgentId: string;
   timezone: string;
@@ -187,6 +189,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
   return {
     allSessions: typeof r.allSessions === 'boolean' ? r.allSessions : DEFAULTS.allSessions,
     allowSharedWrites: typeof r.allowSharedWrites === 'boolean' ? r.allowSharedWrites : DEFAULTS.allowSharedWrites,
+    voiceOutput: typeof r.voiceOutput === 'boolean' ? r.voiceOutput : DEFAULTS.voiceOutput,
     whitelist,
     defaultAgentId: typeof r.defaultAgentId === 'string' && r.defaultAgentId.trim() !== ''
       ? r.defaultAgentId.trim()

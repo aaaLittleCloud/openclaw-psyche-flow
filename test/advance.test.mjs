@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyActivityEmotionDrift, advanceSessionState } from '../src/advance.ts';
 import { resolveConfig } from '../src/config.ts';
-import { defaultSessionState } from '../src/state.ts';
+import { defaultSessionState, resolveSessionState } from '../src/state.ts';
 import { normalizeEmotions } from '../src/emotions.ts';
 
 const TZ = 'Asia/Shanghai';
@@ -54,7 +54,7 @@ test('advanceSessionState：完整推进 updatedAt/sleepinessAt 前进到 now，
   const s = baseState();
   // 初始非平静情绪较大，半衰期 4h 的 joy，经过 1 小时会衰减
   s.emotions = normalizeEmotions({ joy: 0.6, sadness: 0, anger: 0, calm: 0.2, fear: 0, disgust: 0, surprise: 0.1, contempt: 0.1 });
-  const out = advanceSessionState(s, WORK_ITEM, TUE_1803, TZ);
+  const out = advanceSessionState(s, cfg, WORK_ITEM, TUE_1803);
   assert.equal(out.updatedAt, TUE_1803);
   assert.equal(out.sleepinessAt, TUE_1803);
   // joy 经过 1 小时指数衰减（半衰期 4h → 乘 2^(-1/4)≈0.84，且因 calm=余量再归一，joy 会再被压缩）
@@ -69,7 +69,7 @@ test('advanceSessionState：掷骰使用会话级 randomEvents（非 config 模�
   ];
   s.randomEventsEnabled = true;
   // 每分钟都触发（probability=1），18:03 会命中
-  const out = advanceSessionState(s, [], TUE_1803, TZ);
+  const out = advanceSessionState(s, cfg, [], TUE_1803);
   assert.equal(out.activeEffects.length, 1, '自定义会话级事件应触发并产生效果');
   assert.equal(out.activeEffects[0].name, '自定义');
 });
@@ -80,18 +80,20 @@ test('advanceSessionState：randomEventsEnabled=false 时不掷骰', () => {
     { id: 'x', name: 'x', text: 'x', cron: '* * * * *', probability: 1, cooldownDays: 0, durationMinutes: 60, sleepinessDelta: 10, emotionDeltas: {}, exclusiveGroup: '' },
   ];
   s.randomEventsEnabled = false;
-  const out = advanceSessionState(s, [], TUE_1803, TZ);
+  const out = advanceSessionState(s, cfg, [], TUE_1803);
   assert.equal(out.activeEffects.length, 0);
 });
 
-test('defaultSessionState：会话级 scheduleTypes 默认七类（睡眠/休息负向、其余正向）', () => {
+test('defaultSessionState：会话级 scheduleTypes 默认 unset，resolveSessionState 回退全局七类', () => {
   const s = defaultSessionState('x');
-  assert.equal(s.scheduleTypes.length, 7);
-  assert.deepEqual(s.scheduleTypes.map((t) => t.id), ['sleep', 'rest', 'work', 'sport', 'social', 'leisure', 'normal']);
-  assert.equal(s.scheduleTypes.find((t) => t.id === 'sleep').sleepinessPerHour, -12);
-  assert.equal(s.scheduleTypes.find((t) => t.id === 'rest').sleepinessPerHour, -6);
-  assert.equal(s.scheduleTypes.find((t) => t.id === 'work').sleepinessPerHour, 6);
-  assert.equal(s.scheduleTypes.find((t) => t.id === 'normal').sleepinessPerHour, 0);
+  assert.equal(s.scheduleTypes, undefined, '配置覆盖字段默认不落盘');
+  const resolved = resolveSessionState(s, cfg).scheduleTypes;
+  assert.equal(resolved.length, 7);
+  assert.deepEqual(resolved.map((t) => t.id), ['sleep', 'rest', 'work', 'sport', 'social', 'leisure', 'normal']);
+  assert.equal(resolved.find((t) => t.id === 'sleep').sleepinessPerHour, -12);
+  assert.equal(resolved.find((t) => t.id === 'rest').sleepinessPerHour, -6);
+  assert.equal(resolved.find((t) => t.id === 'work').sleepinessPerHour, 6);
+  assert.equal(resolved.find((t) => t.id === 'normal').sleepinessPerHour, 0);
 });
 
 test('defaultSessionState：初始困倦 = cfg.initialSleepiness，初始情绪 = baseline 归一化', () => {
@@ -105,9 +107,9 @@ test('defaultSessionState：初始困倦 = cfg.initialSleepiness，初始情绪 
 test('advanceSessionState：使用会话级 scheduleTypes 速率（非 config 模板）', () => {
   const s = baseState();
   // 会话级把 work 速率改为 0（config 模板仍是 +6/小时）
-  s.scheduleTypes = s.scheduleTypes.map((t) => (t.id === 'work' ? { ...t, sleepinessPerHour: 0 } : t));
+  s.scheduleTypes = resolveSessionState(s, cfg).scheduleTypes.map((t) => (t.id === 'work' ? { ...t, sleepinessPerHour: 0 } : t));
   s.sleepiness = 10;
-  const out = advanceSessionState(s, WORK_ITEM, TUE_1803, TZ);
+  const out = advanceSessionState(s, cfg, WORK_ITEM, TUE_1803);
   // work 进行中 1 小时，会话级速率 0 → 困倦保持 10（若误用 config 模板 +6 会变成 16）
   assert.equal(out.sleepiness, 10);
 });

@@ -106,6 +106,7 @@ Or open **Settings → Plugins → PsycheFlow**, or edit `openclaw.json` directl
           "whitelist": ["main"],       // which agent gets the inner state
           "allSessions": false,        // true = all sessions, ignore the whitelist
           "allowSharedWrites": false,  // true = let agents write the global schedule / template via tools
+          "voiceOutput": false,        // true = prompt a per-turn voice-message probability (for agents with a TTS model)
           "defaultAgentId": "main",
           "timezone": "Asia/Shanghai",
           "budgetChars": 1200          // hard character budget for the injected block (200–4000)
@@ -154,13 +155,16 @@ The whitelist is the one thing the tools can never change.
 | `sleepinessCfg.idlePerHour` | `2` | sleepiness gained per hour while idle (0–20) |
 | `scheduleTypes` | 7 defaults | per-hour sleepiness rate per activity type (sleep/rest negative, others positive; editable per session) |
 | `randomEventsEnabled` | `true` | master switch for random events |
+| `voiceOutput` | `false` | `true` = injected prompt states a per-turn voice probability derived from mood/sleepiness (more voice when very happy, sad, or tired); intended for agents with a TTS model |
+
+Per-agent overrides (`timezone`/`budgetChars`/`refreshMinutes`/`emotions`/`sleepinessCfg`/`scheduleTypes`/`randomEventsEnabled`/`randomEvents`/`voiceOutput`) made with `psyche_config_set scope=session` are stored only when explicitly set. Otherwise the session stays "unset" and falls back to the global value above — so the session layer stays clean by default.
 
 ---
 
 ## 7. How to verify it works
 
 ```bash
-npm test                                  # 99 unit tests
+npm test                                  # 117 unit tests
 npm run build                             # type-check + emit dist/
 node scripts/register-smoke.mjs           # verify the registered hooks and tools
 openclaw plugins inspect psyche-flow --runtime --json

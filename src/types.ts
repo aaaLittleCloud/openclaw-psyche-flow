@@ -36,29 +36,40 @@ export interface MoodHistoryEntry {
   reason: string;
 }
 
-/** 会话级状态（持久化形态，经过形状校验）。 */
+/**
+ * 会话级状态（持久化形态，经过形状校验）。
+ *
+ * 运行时字段（version/sessionId/updatedAt/sleepiness/sleepinessAt/emotions/
+ * lastMoodUpdate/moodHistory/activeEffects/eventLastHit/eventLastMinute/scheduleItems/
+ * injectionEnabled）恒存在；
+ * 「配置覆盖」字段（sleepinessCfg/timezone/budgetChars/refreshMinutes/emotionUpdate/
+ * emotionCategories/scheduleTypes/randomEvents/randomEventsEnabled/voiceOutput）默认
+ * 不落盘（unset），仅在 agent 通过 config_set scope=session 显式覆盖后才存在；
+ * 读取时用 resolveSessionState(state, config) 回退全局值。
+ */
 export interface SessionState {
   version: 1;
   sessionId: string;
   updatedAt: number;
   sleepiness: number;
   sleepinessAt: number;
-  sleepinessCfg: SleepinessCfg;
-  timezone: string;
-  budgetChars: number;
-  refreshMinutes: number;
-  emotionUpdate: EmotionUpdateCfg;
+  sleepinessCfg?: SleepinessCfg;
+  timezone?: string;
+  budgetChars?: number;
+  refreshMinutes?: number;
+  emotionUpdate?: EmotionUpdateCfg;
   emotions: EmotionMap;
-  emotionCategories: EmotionCategory[];
+  emotionCategories?: EmotionCategory[];
   lastMoodUpdate: { at: number; reason: string };
   moodHistory: MoodHistoryEntry[];
   activeEffects: ActiveEffect[];
   eventLastHit: Record<string, number>;
   eventLastMinute: Record<string, string>;
   scheduleItems: ScheduleItem[];
-  scheduleTypes: ScheduleTypeDef[];
-  randomEvents: RandomEvent[];
-  randomEventsEnabled: boolean;
+  scheduleTypes?: ScheduleTypeDef[];
+  randomEvents?: RandomEvent[];
+  randomEventsEnabled?: boolean;
+  voiceOutput?: boolean;
   injectionEnabled: boolean;
 }
 

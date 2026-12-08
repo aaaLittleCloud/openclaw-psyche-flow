@@ -6,6 +6,7 @@
  */
 import { clamp } from './utils.js';
 import { advanceEmotions, normalizeEmotions, blendToward, EMOTION_NAMES, EMOTION_IDS, parseConfidence } from './emotions.js';
+import { resolveSessionState } from './state.js';
 import type { ResolvedConfig } from './config.js';
 import type { SessionStateStore } from './state-store.js';
 
@@ -77,7 +78,7 @@ export function scheduleEmotionUpdate(
       // 阶段 1（持锁）：检查开关与防抖，写入防重入占位；返回情绪更新参数快照。
       const emo = await store.withSessionLock(sessionKey, async () => {
         const state = await store.get(sessionKey);
-        const cfg = state.emotionUpdate;
+        const cfg = resolveSessionState(state, getConfig()).emotionUpdate;
         if (!cfg || cfg.updateEnabled !== true) return null;
         const debounceMs = clamp(cfg.debounceMinutes, 0.05, 1440) * 60_000;
         const last = state.lastMoodUpdate && Number.isFinite(state.lastMoodUpdate.at) ? state.lastMoodUpdate.at : 0;
@@ -118,7 +119,8 @@ export function scheduleEmotionUpdate(
       // 阶段 2（持锁）：应用情绪更新（读最新、推进、混合、写回），与困倦消耗串行。
       await store.withSessionLock(sessionKey, async () => {
         const fresh = await store.get(sessionKey);
-        const adv = advanceEmotions(fresh.emotionCategories, fresh.emotions, fresh.updatedAt, Date.now());
+        const categories = resolveSessionState(fresh, getConfig()).emotionCategories;
+        const adv = advanceEmotions(categories, fresh.emotions, fresh.updatedAt, Date.now());
         const mixed = blendToward(adv.values, parsed.values, emo.blend);
         fresh.emotions = normalizeEmotions(mixed);
         fresh.updatedAt = Date.now();

@@ -31,6 +31,11 @@
         "default": false,
         "description": "Administrator opt-in that lets whitelisted agents write shared state through tools (psyche_schedule_set scope=global and psyche_config_set scope=template). When false, agents can only change their own session; the global template and master schedule stay user-managed in openclaw.json."
       },
+      "voiceOutput": {
+        "type": "boolean",
+        "default": false,
+        "description": "When true, the injected prompt tells the agent a per-turn voice-message probability derived from its emotion distribution and sleepiness (more voice when very happy, sad, or tired). Set true for agents that have a TTS model configured. Per-agent override via psyche_config_set scope=session."
+      },
       "whitelist": {
         "type": "array",
         "items": { "type": "string" },

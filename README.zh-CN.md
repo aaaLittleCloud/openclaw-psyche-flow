@@ -7,7 +7,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 自主维护。
 
 > [!NOTE]
-> 当前版本：0.2.2。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（99 个）。
+> 当前版本：0.3.0。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（117 个）。
 
 ---
 
@@ -104,6 +104,7 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
           "whitelist": ["main"],       // 想让哪个 agent 拥有内在状态
           "allSessions": false,        // true 则对所有会话生效，忽略白名单
           "allowSharedWrites": false,  // true 则允许 agent 通过工具写全局日程 / 模板
+          "voiceOutput": false,        // true 则按心情/困倦感在提示词里给出本轮发语音概率（给配了 TTS 的 agent 用）
           "defaultAgentId": "main",
           "timezone": "Asia/Shanghai",
           "budgetChars": 1200          // 注入块硬字符预算 200–4000
@@ -150,13 +151,16 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 | `sleepinessCfg.idlePerHour` | `2` | 空闲每小时增加的困倦感（0–20） |
 | `scheduleTypes` | 7 类默认 | 七类日程每小时困倦速率（睡眠/休息负向恢复，其余正向增加；按会话可编辑） |
 | `randomEventsEnabled` | `true` | 随机事件总开关 |
+| `voiceOutput` | `false` | `true` 则在提示词里按心情/困倦感给出本轮发语音的概率（非常开心、伤心或很累时倾向发更多语音）；给配了 TTS 模型的 agent 用 |
+
+会话级覆盖（`timezone`/`budgetChars`/`refreshMinutes`/`emotions`/`sleepinessCfg`/`scheduleTypes`/`randomEventsEnabled`/`randomEvents`/`voiceOutput`）只在用 `psyche_config_set scope=session` 显式设置后才落盘；否则保持「未设置」，读取时回退到上面的全局值，会话层默认保持干净。
 
 ---
 
 ## 七、怎么确认它在工作
 
 ```bash
-npm test                                  # 99 个单元测试
+npm test                                  # 117 个单元测试
 npm run build                             # 类型检查 + 生成 dist/
 node scripts/register-smoke.mjs           # 校验注册的钩子与工具
 openclaw plugins inspect psyche-flow --runtime --json

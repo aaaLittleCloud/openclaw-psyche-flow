@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createTools } from '../src/tools.ts';
 import { SessionStateStore } from '../src/state-store.ts';
 import { resolveConfig } from '../src/config.ts';
-import { defaultSessionState } from '../src/state.ts';
+import { defaultSessionState, resolveSessionState } from '../src/state.ts';
 
 /** 内存版 backend，验证 store 读写链路。 */
 function makeStore(cfg) {
@@ -110,8 +110,10 @@ test('psyche_state_reset scope=config 只重置配置参数，不动情绪/困�
   const res = await reset.execute('c1', { scope: 'config' });
   assert.equal(res.details.ok, true);
   const st = mem.get('session:agent:main');
-  assert.equal(st.timezone, 'Asia/Shanghai', '时区应还原模板');
-  assert.equal(st.budgetChars, 1200, '注入预算应还原模板');
+  assert.equal(st.timezone, undefined, '时区覆盖应回 unset（而非固化模板值）');
+  assert.equal(st.budgetChars, undefined, '注入预算覆盖应回 unset');
+  assert.equal(resolveSessionState(st, cfg).timezone, 'Asia/Shanghai', '解析后应回退全局时区');
+  assert.equal(resolveSessionState(st, cfg).budgetChars, 1200, '解析后应回退全局预算');
   assert.equal(st.sleepiness, 70, '困倦应保持不变');
   assert.ok(Math.abs(st.emotions.calm - 0.6) < 1e-9, '情绪分布应保持不变');
 });
