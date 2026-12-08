@@ -1,8 +1,9 @@
 /**
- * openclaw-psyche-flow — 运行时配置解析（对应 DSH 版 lib/config.mjs 的 DEFAULTS + sanitizeConfig）。
+ * openclaw-psyche-flow — runtime config resolution (DEFAULTS + sanitizeConfig from DSH lib/config.mjs).
  *
- * 差异：OpenClaw 插件不自建 $DSH_HOME 文件目录；全局配置来自 api.pluginConfig（宿主注入），
- * 本模块只负责「默认值 + 深合并 + 钳制 + 绝不 throw」。会话态另见 state.ts。
+ * Difference: an OpenClaw plugin does not create its own $DSH_HOME file directory; global config comes
+ * from api.pluginConfig (host-injected), and this module only handles "defaults + deep merge + clamp +
+ * never throw". Agent state lives in state.ts.
  */
 import { deepClone, deepFreeze, clamp } from './utils.js';
 import { sanitizeEmotionConfig, EMOTION_IDS, type EmotionCategory } from './emotions.js';
@@ -10,20 +11,21 @@ import { sanitizeSleepinessCfg, type SleepinessCfg, type ScheduleTypeDef } from 
 import { sanitizeScheduleItems, isValidTimezone, type ScheduleItem, type ScheduleType } from './schedule.js';
 import { sanitizeEvents, type RandomEvent } from './events.js';
 
-/** 白名单数量上限。 */
+/** Whitelist size cap. */
 export const MAX_WHITELIST = 10;
 
-/** 数值字段：非有限数回退默认值，否则钳制到 [min,max]。 */
+/** Numeric field: non-finite falls back to default, otherwise clamped to [min,max]. */
 function num(v: unknown, def: number, min: number, max: number): number {
   const n = Number(v);
   if (!Number.isFinite(n)) return def;
   return clamp(n, min, max);
 }
 
-/** §2 默认配置（深冻结；resolveConfig 先深拷贝再合并）。 */
+/** §2 default config (deep-frozen; resolveConfig deep-clones before merging). */
 export const DEFAULTS = deepFreeze({
   allSessions: false,
-  allowSharedWrites: false,
+  allowSharedSchedule: false,
+  allowTemplateWrites: false,
   voiceOutput: false,
   whitelist: [] as string[],
   defaultAgentId: 'main',
@@ -97,10 +99,11 @@ export const DEFAULTS = deepFreeze({
   scheduleItems: [] as ScheduleItem[],
 });
 
-/** 运行时解析后的完整配置（全局部分；会话态在 state.ts）。 */
+/** Full resolved config (global part; agent state is in state.ts). */
 export interface ResolvedConfig {
   allSessions: boolean;
-  allowSharedWrites: boolean;
+  allowSharedSchedule: boolean;
+  allowTemplateWrites: boolean;
   voiceOutput: boolean;
   whitelist: string[];
   defaultAgentId: string;
@@ -119,8 +122,9 @@ export interface ResolvedConfig {
 const VALID_TYPES: ScheduleType[] = ['normal', 'sleep', 'rest', 'work', 'sport', 'social', 'leisure'];
 
 /**
- * 清洗日程类型数组：按 id 清洗（未知丢弃、缺 id 补默认、保持默认顺序）；
- * sleepinessPerHour 钳 −20..+20；emotionBias 仅保留 8 类情绪键、每值钳 0..1，空/非法 → null。
+ * Sanitize a schedule-type array: sanitize by id (unknown dropped, missing id uses default, default
+ * order preserved); sleepinessPerHour clamped −20..+20; emotionBias keeps only the 8 emotion keys,
+ * each clamped 0..1, empty/invalid → null.
  */
 export function sanitizeScheduleTypes(raw: unknown): ScheduleTypeDef[] {
   const defaults = deepClone(DEFAULTS.scheduleTypes);
@@ -136,7 +140,7 @@ export function sanitizeScheduleTypes(raw: unknown): ScheduleTypeDef[] {
       const bias: Record<string, number> = {};
       if (item.emotionBias && typeof item.emotionBias === 'object' && !Array.isArray(item.emotionBias)) {
         for (const [k, v] of Object.entries(item.emotionBias as Record<string, unknown>)) {
-          // 仅保留 8 类情绪键（与 sanitizeEvents 的 emotionDeltas 口径一致），并规避 __proto__/constructor 等污染键。
+          // Keep only the 8 emotion keys (same convention as sanitizeEvents emotionDeltas) and avoid __proto__/constructor pollution keys.
           if (!EMOTION_IDS.includes(k as (typeof EMOTION_IDS)[number])) continue;
           const n = Number(v);
           if (Number.isFinite(n)) bias[k] = clamp(n, 0, 1);
@@ -158,8 +162,7 @@ export function sanitizeScheduleTypes(raw: unknown): ScheduleTypeDef[] {
 }
 
 /**
- * 解析插件配置 → ResolvedConfig：深合并 DEFAULTS、钳制、绝不 throw。
- * 兼容旧字段 energy（等价 sleepinessCfg）与 randomEvents[].energyDelta（等价 sleepinessDelta）。
+ * Resolve plugin config → ResolvedConfig: deep-merge DEFAULTS, clamp, never throw.
  */
 export function resolveConfig(raw: unknown): ResolvedConfig {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
@@ -177,7 +180,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     }
   }
 
-  // randomEvents：显式 undefined（缺省）→ 默认；显式数组 → 清洗
+  // randomEvents: explicit undefined (absent) → default; explicit array → sanitize.
   const randomEvents: RandomEvent[] = Array.isArray(r.randomEvents)
     ? sanitizeEvents(r.randomEvents)
     : deepClone(DEFAULTS.randomEvents);
@@ -186,9 +189,12 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     ? r.emotions as Record<string, unknown>
     : {};
 
+  // allowSharedWrites is the legacy "one-switch" alias: true enables both shared-schedule and template writes (backward compatible).
+  const sharedWrites = typeof r.allowSharedWrites === 'boolean' ? r.allowSharedWrites : false;
   return {
     allSessions: typeof r.allSessions === 'boolean' ? r.allSessions : DEFAULTS.allSessions,
-    allowSharedWrites: typeof r.allowSharedWrites === 'boolean' ? r.allowSharedWrites : DEFAULTS.allowSharedWrites,
+    allowSharedSchedule: typeof r.allowSharedSchedule === 'boolean' ? r.allowSharedSchedule : sharedWrites,
+    allowTemplateWrites: typeof r.allowTemplateWrites === 'boolean' ? r.allowTemplateWrites : sharedWrites,
     voiceOutput: typeof r.voiceOutput === 'boolean' ? r.voiceOutput : DEFAULTS.voiceOutput,
     whitelist,
     defaultAgentId: typeof r.defaultAgentId === 'string' && r.defaultAgentId.trim() !== ''
@@ -198,7 +204,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     budgetChars: Math.round(num(r.budgetChars, DEFAULTS.budgetChars, 200, 4000)),
     refreshMinutes: Math.round(num(r.refreshMinutes, DEFAULTS.refreshMinutes, 1, 60)),
     emotions: sanitizeEmotionConfig({ ...emoRaw, categories: emoRaw.categories ?? DEFAULTS.emotions.categories }),
-    sleepinessCfg: sanitizeSleepinessCfg(r.sleepinessCfg !== undefined ? r.sleepinessCfg : r.energy),
+    sleepinessCfg: sanitizeSleepinessCfg(r.sleepinessCfg),
     initialSleepiness: Math.round(num(r.initialSleepiness, DEFAULTS.initialSleepiness, 0, 100)),
     scheduleTypes: sanitizeScheduleTypes(r.scheduleTypes),
     scheduleItems: sanitizeScheduleItems(r.scheduleItems),

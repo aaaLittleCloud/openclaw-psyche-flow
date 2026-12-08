@@ -1,32 +1,33 @@
 /**
- * openclaw-psyche-flow — 会话状态时间驱动推进链（对齐 DSH 版 index.js provider）。
+ * openclaw-psyche-flow — time-driven agent-state advancement chain (aligned with DSH's index.js provider).
  *
- * 原版顺序：advanceEmotions（情绪衰减）→ advanceSleepiness（困倦推进）
- * → applyActivityEmotionDrift（活动情绪漂移，用推进前的 updatedAt 算 elapsedHours）
- * → rollDailyEvents（随机事件掷骰，会话级开关/列表）→ expireEvents（效果过期）。
- * 全部返回新 state，不修改入参。
+ * Original order: advanceEmotions (decay) → advanceSleepiness (drain)
+ * → applyActivityEmotionDrift (activity emotion drift, elapsedHours from pre-advance updatedAt)
+ * → rollDailyEvents (random-event roll, agent-level switch/list) → expireEvents (effect expiry).
+ * All functions return a new state and never mutate the input.
  */
 import { advanceEmotions, blendToward } from './emotions.js';
 import { advanceSleepiness } from './energy.js';
 import { currentActivity, type ScheduleItem } from './schedule.js';
 import { rollDailyEvents, expireEvents } from './events.js';
-import { resolveSessionState } from './state.js';
-import type { SessionState } from './types.js';
+import { resolveAgentState } from './state.js';
+import type { AgentState } from './types.js';
 import type { ResolvedConfig } from './config.js';
 
 /**
- * 日程分类情绪漂移（SCHEDULE-TYPES §2/§4）：当前活动条目在 scheduleTypes 中有非 null
- * emotionBias 时，情绪分布以 0.20/小时混合率向 bias 漂移（系数钳 ≤0.8）；elapsedHours≤0 不漂移。
- * prevUpdatedAt 为推进前的 updatedAt（由调用方传入）。
+ * Schedule-type emotion drift (SCHEDULE-TYPES §2/§4): when the current activity item has a non-null
+ * emotionBias in scheduleTypes, the emotion distribution drifts toward the bias at a 0.20/hour blend
+ * rate (coefficient clamped ≤0.8); no drift when elapsedHours≤0. prevUpdatedAt is the pre-advance
+ * updatedAt (passed by the caller).
  */
 export function applyActivityEmotionDrift(
-  state: SessionState,
+  state: AgentState,
   now: number,
   prevUpdatedAt: number,
   scheduleItems: ScheduleItem[],
   scheduleTypes: ResolvedConfig['scheduleTypes'],
   timezone: string,
-): SessionState {
+): AgentState {
   try {
     const activity = currentActivity(scheduleItems, now, timezone);
     if (!activity || activity.kind !== 'item') return state;
@@ -44,24 +45,25 @@ export function applyActivityEmotionDrift(
 }
 
 /**
- * 完整推进（provider / before_prompt_build 唯一入口）：
- * 情绪衰减 + 困倦推进 + 活动情绪漂移 + 随机事件掷骰（会话级覆盖，回退全局）+ 效果过期。
- * 配置覆盖字段经 resolveSessionState 回退全局 config；返回的 state 保留原始覆盖/unset 形态
- * （`...state` 透传），不会把回退值固化为显式覆盖。
+ * Full advancement (the single entry for provider / before_prompt_build):
+ * emotion decay + sleepiness drain + activity drift + random-event roll (agent-level override,
+ * global fallback) + effect expiry. Config-override fields fall back to global config via
+ * resolveAgentState; the returned state preserves the original override/unset shape
+ * (`...state` passthrough) without materializing fallback values as explicit overrides.
  */
-export function advanceSessionState(
-  state: SessionState,
+export function advanceAgentState(
+  state: AgentState,
   config: ResolvedConfig,
   scheduleItems: ScheduleItem[],
   now: number,
-): SessionState {
-  const resolved = resolveSessionState(state, config);
+): AgentState {
+  const resolved = resolveAgentState(state, config);
   const prevUpdatedAt = Number.isFinite(state.updatedAt) ? state.updatedAt : now;
 
   const advM = advanceEmotions(resolved.emotionCategories, resolved.emotions, state.updatedAt, now);
   const advE = advanceSleepiness(state, resolved.sleepinessCfg, scheduleItems, now, resolved.timezone, resolved.scheduleTypes);
 
-  let next: SessionState = {
+  let next: AgentState = {
     ...state,
     emotions: advM.values,
     updatedAt: advM.updatedAt,
@@ -71,7 +73,7 @@ export function advanceSessionState(
 
   next = applyActivityEmotionDrift(next, now, prevUpdatedAt, scheduleItems, resolved.scheduleTypes, resolved.timezone);
 
-  // 随机事件：会话级开关与列表（覆盖全局 config 的模板值）
+  // Random events: agent-level switch and list (override the global config template values).
   next = rollDailyEvents(
     next,
     { randomEventsEnabled: resolved.randomEventsEnabled, randomEvents: resolved.randomEvents },

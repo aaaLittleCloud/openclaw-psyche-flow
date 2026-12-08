@@ -26,15 +26,25 @@
         "default": false,
         "description": "Inject into every agent instead of only the whitelisted ones."
       },
+      "allowSharedSchedule": {
+        "type": "boolean",
+        "default": false,
+        "description": "Administrator opt-in that lets whitelisted agents write the shared master schedule via psyche_schedule_set scope=global. When false, agents can only change their own agent's schedule."
+      },
+      "allowTemplateWrites": {
+        "type": "boolean",
+        "default": false,
+        "description": "Administrator opt-in that lets whitelisted agents write the global template (new-agent defaults) via psyche_config_set scope=template. When false, agents can only change their own agent's settings."
+      },
       "allowSharedWrites": {
         "type": "boolean",
         "default": false,
-        "description": "Administrator opt-in that lets whitelisted agents write shared state through tools (psyche_schedule_set scope=global and psyche_config_set scope=template). When false, agents can only change their own session; the global template and master schedule stay user-managed in openclaw.json."
+        "description": "Deprecated: enabling this turns on both allowSharedSchedule and allowTemplateWrites at once. Prefer the two granular switches above."
       },
       "voiceOutput": {
         "type": "boolean",
         "default": false,
-        "description": "When true, the injected prompt tells the agent a per-turn voice-message probability derived from its emotion distribution and sleepiness (more voice when very happy, sad, or tired). Set true for agents that have a TTS model configured. Per-agent override via psyche_config_set scope=session."
+        "description": "When true, the injected prompt tells the agent a per-turn voice-message probability derived from its emotion distribution and sleepiness (more voice when very happy, sad, or tired). Set true for agents that have a TTS model configured. Per-agent override via psyche_config_set scope=agent only — it is an agent switch, not a template field."
       },
       "whitelist": {
         "type": "array",
@@ -46,11 +56,12 @@
       "defaultAgentId": {
         "type": "string",
         "default": "main",
-        "description": "Fallback agent used for the background emotion-update inference when a turn has no explicit agentId."
+        "description": "Fallback agent id used only for the background emotion-update inference when a turn carries no explicit agentId. It does not affect the injection whitelist or tool access."
       },
       "timezone": {
         "type": "string",
-        "default": "Asia/Shanghai"
+        "default": "Asia/Shanghai",
+        "description": "IANA timezone used for schedule, cron and time labels."
       },
       "budgetChars": {
         "type": "integer",
@@ -71,10 +82,10 @@
         "additionalProperties": false,
         "properties": {
           "updateEnabled": { "type": "boolean", "default": true },
-          "blend": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.6 },
+          "blend": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.6, "description": "Blend ratio 0..1: how much a fresh emotion inference overrides the current distribution." },
           "debounceMinutes": { "type": "number", "minimum": 0.05, "maximum": 1440, "default": 2 },
           "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000, "default": 8000 },
-          "minConfidence": { "type": "number", "minimum": 0, "maximum": 100, "default": 50 },
+          "minConfidence": { "type": "number", "minimum": 0, "maximum": 100, "default": 50, "description": "Confidence threshold 0..100 (percent): below it the inference is ignored." },
           "categories": {
             "type": "array",
             "maxItems": 8,
@@ -84,8 +95,14 @@
               "properties": {
                 "id": { "type": "string" },
                 "name": { "type": "string" },
-                "halfLifeHours": { "type": "number", "minimum": 0.1, "maximum": 720 },
-                "baseline": { "type": "number", "minimum": 0, "maximum": 1 }
+                "halfLifeHours": {
+                  "anyOf": [
+                    { "type": "number", "minimum": 0.1, "maximum": 720 },
+                    { "type": "null" }
+                  ],
+                  "description": "Emotion decay half-life in hours. calm is always null (no half-life; it takes the remainder)."
+                },
+                "baseline": { "type": "number", "minimum": 0, "maximum": 1, "description": "Baseline share 0..1: the regression target and the new-agent initial distribution." }
               },
               "required": ["id"]
             }
@@ -96,8 +113,8 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.01 },
-          "idlePerHour": { "type": "number", "minimum": 0, "maximum": 20, "default": 2 }
+          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.01, "description": "Sleepiness added per reply character (0..1; higher = sleepier)." },
+          "idlePerHour": { "type": "number", "minimum": 0, "maximum": 20, "default": 2, "description": "Sleepiness added per idle hour (0..20)." }
         }
       },
       "initialSleepiness": {
@@ -105,13 +122,13 @@
         "minimum": 0,
         "maximum": 100,
         "default": 0,
-        "description": "新会话的初始困倦值（0=完全清醒）；psyche_state_reset 也还原到此值。"
+        "description": "新 agent 的初始困倦值（0=完全清醒）；psyche_state_reset 也还原到此值。"
       },
       "randomEventsEnabled": { "type": "boolean", "default": true },
       "randomEvents": {
         "type": "array",
         "maxItems": 50,
-        "default": [],
+        "description": "定时心情事件列表。省略时使用内置的三个示例事件（睡好觉/噩梦/小开心）；显式传 [] 可清空。",
         "items": {
           "type": "object",
           "additionalProperties": false,
@@ -120,11 +137,11 @@
             "name": { "type": "string" },
             "text": { "type": "string" },
             "cron": { "type": "string", "description": "Five fields: minute hour weekday date month." },
-            "probability": { "type": "number", "minimum": 0, "maximum": 1 },
+            "probability": { "type": "number", "minimum": 0, "maximum": 1, "description": "Chance the event fires at a matching minute (0..1)." },
             "cooldownDays": { "type": "number", "minimum": 0, "maximum": 30 },
             "durationMinutes": { "type": "number", "minimum": 1, "maximum": 1440 },
-            "sleepinessDelta": { "type": "number", "minimum": -50, "maximum": 50 },
-            "emotionDeltas": { "type": "object", "additionalProperties": { "type": "number" } },
+            "sleepinessDelta": { "type": "number", "minimum": -50, "maximum": 50, "description": "Sleepiness change ±50 (positive = sleepier)." },
+            "emotionDeltas": { "type": "object", "additionalProperties": { "type": "number", "minimum": -0.5, "maximum": 0.5 }, "description": "Emotion distribution deltas (percentage points, each clamped to ±0.5)." },
             "exclusiveGroup": { "type": "string" }
           },
           "required": ["name", "text", "cron"]
@@ -133,16 +150,7 @@
       "scheduleTypes": {
         "type": "array",
         "maxItems": 7,
-        "description": "七类日程的每小时困倦速率与情绪偏向（睡眠/休息负向恢复，工作/运动/社交/娱乐/其他正向增加）。",
-        "default": [
-          { "id": "sleep", "name": "睡眠", "sleepinessPerHour": -12, "emotionBias": { "calm": 0.85, "joy": 0.02, "surprise": 0.02, "sadness": 0.02, "anger": 0.01, "fear": 0.01, "disgust": 0.01, "contempt": 0.01 } },
-          { "id": "rest", "name": "休息", "sleepinessPerHour": -6, "emotionBias": { "calm": 0.9, "joy": 0.04, "surprise": 0.02, "sadness": 0.01, "anger": 0.01, "fear": 0.01, "disgust": 0.005, "contempt": 0.005 } },
-          { "id": "work", "name": "工作", "sleepinessPerHour": 6, "emotionBias": { "calm": 0.55, "joy": 0.08, "anger": 0.08, "fear": 0.1, "surprise": 0.06, "sadness": 0.05, "disgust": 0.04, "contempt": 0.04 } },
-          { "id": "sport", "name": "运动", "sleepinessPerHour": 8, "emotionBias": { "joy": 0.5, "calm": 0.35, "surprise": 0.05, "sadness": 0.02, "anger": 0.02, "fear": 0.02, "disgust": 0.02, "contempt": 0.02 } },
-          { "id": "social", "name": "社交", "sleepinessPerHour": 3, "emotionBias": { "joy": 0.45, "calm": 0.4, "surprise": 0.06, "sadness": 0.03, "anger": 0.02, "fear": 0.02, "disgust": 0.01, "contempt": 0.01 } },
-          { "id": "leisure", "name": "娱乐", "sleepinessPerHour": 2, "emotionBias": { "joy": 0.5, "calm": 0.38, "surprise": 0.05, "sadness": 0.02, "anger": 0.02, "fear": 0.01, "disgust": 0.01, "contempt": 0.01 } },
-          { "id": "normal", "name": "其他", "sleepinessPerHour": 0 }
-        ],
+        "description": "七类日程的每小时困倦速率与情绪偏向（睡眠/休息负向恢复，工作/运动/社交/娱乐/其他正向增加）。省略时使用内置七类默认。",
         "items": {
           "type": "object",
           "additionalProperties": false,
@@ -150,7 +158,13 @@
             "id": { "type": "string", "enum": ["normal", "sleep", "rest", "work", "sport", "social", "leisure"] },
             "name": { "type": "string" },
             "sleepinessPerHour": { "type": "number", "minimum": -20, "maximum": 20, "description": "每小时困倦变化（负向=恢复，正向=更困）" },
-            "emotionBias": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } }
+            "emotionBias": {
+              "anyOf": [
+                { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } },
+                { "type": "null" }
+              ],
+              "description": "情绪偏向（0..1，和约 1）。normal（其他）类可为 null。"
+            }
           },
           "required": ["id"]
         }

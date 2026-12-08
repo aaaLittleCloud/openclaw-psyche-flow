@@ -1,28 +1,29 @@
 /**
- * openclaw-psyche-flow — 困倦感模型（移植自 DSH 版 lib/energy.mjs，UNIFIED-SLEEPINESS §1/§2 修订版）。
+ * openclaw-psyche-flow — sleepiness model (ported from DSH lib/energy.mjs, UNIFIED-SLEEPINESS §1/§2 revised).
  *
- * 单一变量 sleepiness（0=完全清醒，100=困到极限），只增不减（仅睡眠/休息降低）：
- * 活动期间按日程类型的 sleepinessPerHour 增减（睡眠/休息降低，工作/运动等升高）；
- * 无活动或 normal 时按 idlePerHour 缓慢增加（默认 +2/小时）；回复按字数增加困倦感。
- * 无收敛项。纯函数：advanceSleepiness 返回 {sleepiness, sleepinessAt}，drainForReply 返回新值。
+ * A single sleepiness variable (0 = fully awake, 100 = exhausted), non-decreasing except during
+ * sleep/rest: during an activity it changes by the schedule type's sleepinessPerHour (sleep/rest
+ * decrease, work/sport etc. increase); with no activity or normal it slowly rises by idlePerHour
+ * (default +2/h); replies add sleepiness per character. No convergence term. Pure functions:
+ * advanceSleepiness returns {sleepiness, sleepinessAt}, drainForReply returns the new value.
  */
 import { clamp } from './utils.js';
 import { currentActivity, type ScheduleType } from './schedule.js';
 
-/** 数值字段：非有限数回退默认值，否则钳制到 [min,max]。 */
+/** Numeric field: non-finite falls back to default, otherwise clamped to [min,max]. */
 function num(v: unknown, def: number, min: number, max: number): number {
   const n = Number(v);
   if (!Number.isFinite(n)) return def;
   return clamp(n, min, max);
 }
 
-/** 困倦感配置。 */
+/** Sleepiness config. */
 export interface SleepinessCfg {
   drainPerReplyChar: number;
   idlePerHour: number;
 }
 
-/** 日程类型定义（每时困倦变化率 + 情绪偏向）。 */
+/** Schedule type definition (hourly sleepiness rate + emotion bias). */
 export interface ScheduleTypeDef {
   id: ScheduleType;
   name: string;
@@ -31,8 +32,8 @@ export interface ScheduleTypeDef {
 }
 
 /**
- * 清洗困倦感配置：{drainPerReplyChar 0..1 默认 0.01（回复每字 + 该值，正向更困）,
- * idlePerHour 0..20 默认 2（无活动/普通时段每小时增加量）}。
+ * Sanitize sleepiness config: {drainPerReplyChar 0..1 default 0.01 (added per reply char, positive = sleepier),
+ * idlePerHour 0..20 default 2 (added per hour with no activity / normal periods)}.
  */
 export function sanitizeSleepinessCfg(raw: unknown): SleepinessCfg {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
@@ -42,7 +43,7 @@ export function sanitizeSleepinessCfg(raw: unknown): SleepinessCfg {
   };
 }
 
-/** 默认每时困倦变化率（scheduleTypes 缺省时的兜底，与 DSH DEFAULTS.scheduleTypes 对齐）。 */
+/** Default hourly sleepiness rate (fallback when scheduleTypes is missing, aligned with DSH DEFAULTS.scheduleTypes). */
 const DEFAULT_SLEEPINESS_PER_HOUR: Readonly<Record<ScheduleType, number>> = Object.freeze({
   sleep: -12,
   rest: -6,
@@ -53,16 +54,16 @@ const DEFAULT_SLEEPINESS_PER_HOUR: Readonly<Record<ScheduleType, number>> = Obje
   normal: 0,
 });
 
-/** 可供 advanceSleepiness 消费的最小状态形态。 */
+/** Minimal state shape consumable by advanceSleepiness. */
 export interface SleepinessStateLike {
   sleepiness?: unknown;
   sleepinessAt?: unknown;
 }
 
 /**
- * 推进困倦感（只增不减，仅睡眠/休息降低）：Δt=(now-sleepinessAt)/3600e3 小时内，
- * 当前活动为 non-normal 且在 scheduleTypes 中 → v += sleepinessPerHour·Δt（未配置 → 0）；
- * 无活动或 normal → v += cfg.idlePerHour·Δt（缓慢增加）；clamp 0..100，无收敛项。
+ * Advance sleepiness (non-decreasing, only sleep/rest decrease it): over Δt=(now-sleepinessAt)/3600e3 hours,
+ * current activity non-normal and present in scheduleTypes → v += sleepinessPerHour·Δt (unconfigured → 0);
+ * no activity or normal → v += cfg.idlePerHour·Δt (slow rise); clamp 0..100, no convergence term.
  */
 export function advanceSleepiness(
   state: SleepinessStateLike,
@@ -91,7 +92,7 @@ export function advanceSleepiness(
         const rate = DEFAULT_SLEEPINESS_PER_HOUR[ca.item.type];
         if (Number.isFinite(rate)) v += clamp(rate, -20, 20) * dt;
       }
-      // 未配置类型 → rate 0，不增不减
+      // Unconfigured type → rate 0, no change.
     } else {
       v += c.idlePerHour * dt;
     }
@@ -100,7 +101,7 @@ export function advanceSleepiness(
   return { sleepiness: clamp(v, 0, 100), sleepinessAt: nextAt };
 }
 
-/** 回复消耗：sleepiness += textLength·drainPerReplyChar（正向更困），clamp 0..100，返回新值（不修改入参）。 */
+/** Reply drain: sleepiness += textLength·drainPerReplyChar (positive = sleepier), clamp 0..100, returns the new value (does not mutate the input). */
 export function drainForReply(state: SleepinessStateLike, cfg: unknown, textLength: unknown): number {
   const c = sanitizeSleepinessCfg(cfg);
   const st = (state && typeof state === 'object' && !Array.isArray(state)) ? state as Record<string, unknown> : {};
@@ -110,8 +111,8 @@ export function drainForReply(state: SleepinessStateLike, cfg: unknown, textLeng
 }
 
 /**
- * 困倦感标签（档位不变）：
- * 0-19 精神饱满 / 20-39 清醒 / 40-59 有点困 / 60-79 困倦 / 80-100 困得不行。
+ * Sleepiness label (buckets unchanged):
+ * 0-19 refreshed / 20-39 awake / 40-59 a little sleepy / 60-79 sleepy / 80-100 exhausted.
  */
 export function sleepinessLabel(v: unknown): string {
   const s = Number.isFinite(v as number) ? clamp(Number(v), 0, 100) : 0;

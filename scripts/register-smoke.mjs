@@ -54,10 +54,44 @@ const toolsOk = expectTools.every((t) => names.includes(t));
 const storeOk = keyedStores.some((s) => s.namespace === "psyche-flow" && s.maxEntries === 64)
   && keyedStores.some((s) => s.namespace === "psyche-flow-template");
 
-if (hooksOk && toolsOk && storeOk) {
-  console.log("REGISTER SMOKE: PASS");
+// 运行时冒烟：真实触发两个钩子，确认注入有输出、agent_end 不抛错。
+const beforeBuild = hooks.find((h) => h.name === "before_prompt_build");
+const agentEnd = hooks.find((h) => h.name === "agent_end");
+const ctx = {
+  agentId: "main",
+  sessionKey: "agent:main",
+  sessionId: "s1",
+  inputProvenance: { kind: "external_user" },
+};
+let injectOk = false;
+let endOk = false;
+let toolOk = false;
+try {
+  const result = await beforeBuild.handler({ prompt: "hi", messages: [] }, ctx);
+  injectOk = !!result
+    && typeof result.systemPrompt === "string"
+    && typeof result.appendContext === "string"
+    && result.appendContext.length > 0;
+  console.log("inject appendContext preview:", JSON.stringify(result?.appendContext).slice(0, 140));
+  await agentEnd.handler(
+    { runId: "smoke-run-1", messages: [{ role: "assistant", content: "hello world" }], success: true },
+    ctx,
+  );
+  endOk = true;
+
+  // 工具冒烟：真实调用 psyche_config_query，确认 execute 返回 ok。
+  const configQuery = tools.find((t) => t.name === "psyche_config_query");
+  const toolRes = await configQuery.execute("c1", {});
+  toolOk = !!(toolRes && toolRes.details && toolRes.details.ok === true);
+  console.log("tool psyche_config_query summary:", toolRes?.details?.summary);
+} catch (error) {
+  console.error("RUNTIME SMOKE: hook/tool invocation threw", error);
+}
+
+if (hooksOk && toolsOk && storeOk && injectOk && endOk && toolOk) {
+  console.log("SMOKE: PASS");
   process.exit(0);
 } else {
-  console.error("REGISTER SMOKE: FAIL", { hooksOk, toolsOk, storeOk });
+  console.error("SMOKE: FAIL", { hooksOk, toolsOk, storeOk, injectOk, endOk, toolOk });
   process.exit(1);
 }

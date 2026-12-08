@@ -1,9 +1,11 @@
 /**
- * openclaw-psyche-flow — 日程模型（移植自 DSH 版 lib/schedule.mjs，CONTRACT §4/§5）。
+ * openclaw-psyche-flow — schedule model (ported from the DSH lib/schedule.mjs, CONTRACT §4/§5).
  *
- * 条目：weekday(1..7) 与 date(YYYY-MM-DD) 二选一；start/end 为 HH:mm，
- * start<end（sleep 允许跨天 start>end，跨零点视作次日结束）；type ∈ normal|sleep|rest|work|sport|social|leisure。
- * 时间一律毫秒时间戳；timezone 非法回退系统时区（Intl.DateTimeFormat 实现）。
+ * Entries: weekday(1..7) and date(YYYY-MM-DD) are mutually exclusive; start/end use HH:mm,
+ * start<end (sleep may cross midnight with start>end, and the end after midnight is treated as
+ * the next day); type ∈ normal|sleep|rest|work|sport|social|leisure.
+ * Times are always millisecond timestamps; an invalid timezone falls back to the system timezone
+ * (implemented via Intl.DateTimeFormat).
  */
 import crypto from 'node:crypto';
 import { sanitizeInlineText } from './utils.js';
@@ -23,7 +25,7 @@ export interface ScheduleItem {
 
 const WEEKDAY_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const TYPES: ScheduleType[] = ['normal', 'sleep', 'rest', 'work', 'sport', 'social', 'leisure'];
-/** 类型内置中文标签（SCHEDULE-TYPES §3；typeNames 参数可覆盖）。 */
+/** Built-in Chinese labels per type (SCHEDULE-TYPES §3; overridable via the typeNames argument). */
 const TYPE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   normal: '其他', sleep: '睡眠', rest: '休息', work: '工作', sport: '运动', social: '社交', leisure: '娱乐',
 });
@@ -57,7 +59,7 @@ function dateISOOfUtc(ms: number): string {
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
 }
 
-/** 某时刻在指定时区（非法回退系统时区）的日历日期 YYYY-MM-DD。 */
+/** Calendar date YYYY-MM-DD of a moment in the given timezone (falls back to the system timezone when invalid). */
 function dateISOInZone(ms: number, timezone: unknown): string {
   const tz = isValidTimezone(timezone) ? String(timezone) : undefined;
   const dtf = new Intl.DateTimeFormat('en-US', {
@@ -82,7 +84,7 @@ function isValidTimezone(tz: unknown): boolean {
 }
 
 /**
- * 清洗条目数组：逐条全量校验，非法丢弃；总数 ≤200。
+ * Sanitize an array of entries: fully validate each one and drop invalid ones; total ≤200.
  */
 export function sanitizeScheduleItems(raw: unknown): ScheduleItem[] {
   if (!Array.isArray(raw)) return [];
@@ -105,13 +107,16 @@ export interface ValidateEntryOptions {
 }
 
 /**
- * 校验单个条目。
- * partial=false（add）：weekday/date 必选一、title/start/end 必填、type 缺省 normal；
- * partial=true（update/remove）：id 必填、其余缺省保留（跨字段问题由合并后全量校验兜底）。
- * opts.now（毫秒时间戳，可选）：有限数时对 date 条目做日期范围校验——date 必须
- * ≥ now 所在日（今天）且 ≤ 今天 +365 天（未来一年内），超范围报「日期必须在今天到未来一年内」；
- * opts.timezone 可选（非法回退系统时区）；weekday 条目不受范围限制；opts 缺省不启用（向后兼容）。
- * 返回 {ok:true, entry} 或 {ok:false, error}（绝不 throw）。
+ * Validate a single entry.
+ * partial=false (add): weekday/date required (one of them), title/start/end required, type defaults to normal;
+ * partial=true (update/remove): id required, other fields keep existing values (cross-field issues are caught
+ * by the full validation after merge).
+ * opts.now (millisecond timestamp, optional): when a finite number, applies a date-range check to date entries —
+ * date must be ≥ the day of `now` (today) and ≤ today +365 days (within one year ahead); out-of-range reports
+ * "the date must be within today to one year ahead".
+ * opts.timezone optional (falls back to the system timezone when invalid); weekday entries are not range-limited;
+ * omitted opts disables the checks (backward compatible).
+ * Returns {ok:true, entry} or {ok:false, error} (never throws).
  */
 export function validateEntry(entry: unknown, partial = false, opts: ValidateEntryOptions = {}): ValidateEntryResult {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -194,9 +199,10 @@ export interface ApplyScheduleResult {
 }
 
 /**
- * 批量应用日程变更：action ∈ add|update|remove。
- * add 生成 id；update/remove 按 id；逐条处理，错误进 errors 不中断；
- * 返回 {items, changed, errors}（新数组，不修改入参）。
+ * Apply schedule changes in bulk: action ∈ add|update|remove.
+ * add generates an id; update/remove match by id; entries are processed one by one and errors
+ * are collected into `errors` without aborting.
+ * Returns {items, changed, errors} (a new array; the input is not mutated).
  */
 export function applySchedule(items: unknown, action: unknown, entries: unknown): ApplyScheduleResult {
   const list: ScheduleItem[] = Array.isArray(items)
@@ -273,8 +279,8 @@ export interface TimeInZone {
 }
 
 /**
- * 当前时区时间：{weekday 1..7, hours, minutes, hhmm, dateISO, weekdayName}。
- * timezone 非法回退系统时区；用 Intl.DateTimeFormat 实现。
+ * Current time in the given timezone: {weekday 1..7, hours, minutes, hhmm, dateISO, weekdayName}.
+ * Invalid timezone falls back to the system timezone; implemented with Intl.DateTimeFormat.
  */
 export function timeInZone(now: unknown, timezone: unknown): TimeInZone {
   const ms = Number.isFinite(now as number) ? Number(now) : Date.now();
@@ -307,7 +313,7 @@ export function timeInZone(now: unknown, timezone: unknown): TimeInZone {
   };
 }
 
-/** 条目在 t 时刻（分钟粒度）是否处于进行中。 */
+/** Whether an item is in progress at moment t (minute granularity). */
 function itemActiveAt(item: ScheduleItem, t: TimeInZone): boolean {
   const sm = hhmmToMin(item.start);
   const em = hhmmToMin(item.end);
@@ -334,8 +340,9 @@ function yesterdayWeekday(t: TimeInZone): number {
 export type CurrentActivity = { kind: 'item'; item: ScheduleItem } | { kind: 'free' };
 
 /**
- * 当前活动：start≤t<end（跨天睡眠在次日 end 前也算）；date 条目仅当天；
- * 同一时刻多个条目取 start 最早的。返回 {kind:'item', item} 或 {kind:'free'}。
+ * Current activity: start≤t<end (a cross-midnight sleep also counts before its end on the next day);
+ * date entries apply only on their day; when several entries are active at the same time, the earliest
+ * start wins. Returns {kind:'item', item} or {kind:'free'}.
  */
 export function currentActivity(items: unknown, now: unknown, timezone: unknown): CurrentActivity {
   const t = timeInZone(now, timezone);
@@ -365,11 +372,13 @@ export interface TodayView {
 }
 
 /**
- * 今日视图：{dateISO, weekdayName, items:[{...item, active}]}。
- * 收集今天生效的条目：date===今天 或 weekday===今天的星期（1-7）；
- * 另含昨日开始、今天 end 前仍在进行的跨天睡眠（与 currentActivity 语义一致）。
- * 按 start 升序排序；active = 现在正在进行中（start≤t<end，含跨天睡眠在次日 end 前）。
- * 纯函数：不修改入参。
+ * Today view: {dateISO, weekdayName, items:[{...item, active}]}.
+ * Collects entries effective today: date===today or weekday===today's weekday (1-7);
+ * also includes cross-midnight sleep that started yesterday and is still in progress before its end
+ * today (consistent with currentActivity semantics).
+ * Sorted by start ascending; active = currently in progress (start≤t<end, including cross-midnight sleep
+ * before its end on the next day).
+ * Pure function: does not mutate its input.
  */
 export function todayItems(items: unknown, now: unknown, timezone: unknown): TodayView {
   const t = timeInZone(now, timezone);
@@ -406,11 +415,12 @@ interface Occurrence {
 }
 
 /**
- * 某条目在 t 时刻的"未来出现"列表：{startMs, endMs, offset}，offset 为距今天的整日数。
- * 今天已结束的 weekday 条目推到下周（offset=7）；date 条目过去即消失；
- * 跨天睡眠在次日凌晨仍有 offset=0 的进行中出现。
- * nowCal 为"日历平移后的当前时刻"（utcOfDateISO(dateISO) + 当天分钟数·60e3），
- * 与 startMs/endMs 同坐标系，避免混用时区偏移。
+ * The "future occurrences" of an item at moment t: {startMs, endMs, offset}, where offset is the number of
+ * whole days from today. A weekday item already finished today is pushed to next week (offset=7); a date item
+ * disappears once it is in the past; a cross-midnight sleep still has an in-progress occurrence with offset=0
+ * in the early hours of the next day.
+ * nowCal is the "calendar-shifted current moment" (utcOfDateISO(dateISO) + minutes-of-day · 60e3), in the same
+ * coordinate system as startMs/endMs, to avoid mixing timezone offsets.
  */
 function occurrencesFor(item: ScheduleItem, t: TimeInZone, nowCal: number): Occurrence[] {
   const sm = hhmmToMin(item.start);
@@ -451,7 +461,7 @@ function occurrencesFor(item: ScheduleItem, t: TimeInZone, nowCal: number): Occu
   return occs;
 }
 
-/** 相对今天的日偏移 → 展示标签。 */
+/** Day offset relative to today → display label. */
 function labelForOffset(offset: number, t: TimeInZone): string {
   if (offset === 0) return '今天';
   if (offset === 1) return '明天';
@@ -466,8 +476,8 @@ export interface UpcomingEntry {
 }
 
 /**
- * 未来安排：今天剩余（含进行中）+未来，按开始时间排序，取前 count 条。
- * 返回 {label: 今天|明天|后天|周X|dateISO, item}[]。
+ * Upcoming schedule: today's remainder (including in-progress) + future, sorted by start time, taking the
+ * first `count` entries. Returns {label: today|tomorrow|day-after|weekday|dateISO, item}[].
  */
 export function upcoming(items: unknown, now: unknown, timezone: unknown, count = 5): UpcomingEntry[] {
   const t = timeInZone(now, timezone);
@@ -483,7 +493,7 @@ export function upcoming(items: unknown, now: unknown, timezone: unknown, count 
   return occs.slice(0, cap).map((occ) => ({ label: labelForOffset(occ.offset, t), item: occ.item }));
 }
 
-/** 类型展示标签：typeNames 映射优先，缺省内置中文映射，再兜底 type 原值。 */
+/** Display label for a type: typeNames mapping wins, then the built-in Chinese mapping, then the raw type value. */
 function typeLabel(type: string, typeNames: unknown): string {
   if (typeNames && typeof typeNames === 'object' && !Array.isArray(typeNames)) {
     const custom = (typeNames as Record<string, unknown>)[type];
@@ -493,8 +503,9 @@ function typeLabel(type: string, typeNames: unknown): string {
 }
 
 /**
- * 单条日程文本：跨天「睡觉」23:30–07:30（睡眠）；不跨天「晚饭」18:30–19:00；
- * note 非空追加「：备注」；type 非 normal 追加括号标签（typeNames={id:name} 可覆盖，缺省内置中文映射）。
+ * Text for a single schedule entry, e.g. a cross-midnight sleep or a same-day dinner; a non-empty note is
+ * appended after a colon; a non-normal type appends a parenthesized label (typeNames={id:name} overrides,
+ * falling back to the built-in Chinese mapping).
  */
 export function formatItem(item: unknown, typeNames?: unknown): string {
   const it = (item && typeof item === 'object') ? item as ScheduleItem : ({} as ScheduleItem);
@@ -505,9 +516,9 @@ export function formatItem(item: unknown, typeNames?: unknown): string {
 }
 
 /**
- * 按天分组输出日程文本（工具/GUI 展示）。
- * range: today|tomorrow|week|all；today 高亮「正在进行：…」；空返回「暂无日程安排。」。
- * typeNames 可选 {id:name}，透传给 formatItem 的类型标签映射。
+ * Group schedule entries by day and render text (for tools/GUI display).
+ * range: today|tomorrow|week|all; today highlights the in-progress entry; empty returns a "no schedule" message.
+ * typeNames is an optional {id:name} mapping passed through to formatItem for type labels.
  */
 export function formatScheduleText(items: unknown, range: unknown, now: unknown, timezone: unknown, typeNames?: unknown): string {
   const t = timeInZone(now, timezone);
@@ -571,5 +582,5 @@ export function formatScheduleText(items: unknown, range: unknown, now: unknown,
   return sections.join('\n\n');
 }
 
-/** 供 energy.ts / events.ts 复用的时区工具（保持单一实现）。 */
+/** Timezone helpers reused by energy.ts / events.ts (kept as a single implementation). */
 export { isValidTimezone, hhmmToMin, utcOfDateISO, dateISOOfUtc };

@@ -1,17 +1,18 @@
 /**
- * openclaw-psyche-flow — 情绪分布模型（移植自 DSH 版 lib/emotions.mjs，MOOD-V2 §1/§2/§4）。
+ * openclaw-psyche-flow — emotion distribution model (ported from DSH lib/emotions.mjs, MOOD-V2 §1/§2/§4).
  *
- * 8 类情绪（joy/sadness/anger/calm/fear/disgust/surprise/contempt）构成百分比分布，
- * 和恒为 1；非平静情绪按各自半衰期指数回归基线，平静 = 余量再整体归一。
- * 全部纯函数：时间一律毫秒时间戳，绝不 throw。
+ * 8 emotions (joy/sadness/anger/calm/fear/disgust/surprise/contempt) form a percentage distribution
+ * that always sums to 1; non-calm emotions decay exponentially back to their baseline by half-life,
+ * and calm = the remainder, then renormalized. All pure functions: time is always a millisecond
+ * timestamp, never throws.
  */
 
-/** 8 类情绪 id（固定顺序）。 */
+/** The 8 emotion ids (fixed order). */
 export const EMOTION_IDS = Object.freeze([
   'joy', 'sadness', 'anger', 'calm', 'fear', 'disgust', 'surprise', 'contempt',
 ]);
 
-/** 情绪中文名。 */
+/** Emotion display names. */
 export const EMOTION_NAMES: Readonly<Record<string, string>> = Object.freeze({
   joy: '愉悦',
   sadness: '悲伤',
@@ -26,7 +27,7 @@ export const EMOTION_NAMES: Readonly<Record<string, string>> = Object.freeze({
 export type EmotionId = (typeof EMOTION_IDS)[number];
 export type EmotionMap = Record<EmotionId, number>;
 
-/** 单类情绪配置。 */
+/** A single emotion category config. */
 export interface EmotionCategory {
   id: EmotionId;
   name: string;
@@ -34,7 +35,7 @@ export interface EmotionCategory {
   baseline: number;
 }
 
-/** §2 默认类别表（calm 无半衰期，余量再归一；半衰期已整体调快约三分之一）。 */
+/** §2 default category table (calm has no half-life, remainder renormalized; half-lives sped up by ~1/3 overall). */
 const DEFAULT_CATEGORIES: Readonly<EmotionCategory[]> = Object.freeze([
   { id: 'joy', name: '愉悦', halfLifeHours: 4, baseline: 0.06 },
   { id: 'sadness', name: '悲伤', halfLifeHours: 6, baseline: 0.03 },
@@ -46,25 +47,25 @@ const DEFAULT_CATEGORIES: Readonly<EmotionCategory[]> = Object.freeze([
   { id: 'contempt', name: '轻蔑', halfLifeHours: 4, baseline: 0.01 },
 ]);
 
-/** 基线分布（长时间无刺激回归于此，和为 1.00）。 */
+/** Baseline distribution (long idle regresses here; sums to 1.00). */
 const BASELINE_VALUES: Readonly<EmotionMap> = Object.freeze({
   calm: 0.8, joy: 0.06, surprise: 0.05, sadness: 0.03,
   anger: 0.02, fear: 0.02, disgust: 0.01, contempt: 0.01,
 });
 
-/** 数值字段：非有限数回退默认值，否则钳制到 [min,max]。 */
+/** Numeric field: non-finite falls back to default, otherwise clamped to [min,max]. */
 function num(v: unknown, def: number, min: number, max: number): number {
   const n = Number(v);
   if (!Number.isFinite(n)) return def;
   return Math.min(max, Math.max(min, n));
 }
 
-/** 基线分布对象（每次返回新对象）。 */
+/** Baseline distribution object (returns a fresh object each time). */
 export function DEFAULT_EMOTIONS(): EmotionMap {
   return { ...BASELINE_VALUES };
 }
 
-/** 内部：把 categories 数组解析为 id → {halfLifeHours, baseline} 映射（缺失项用默认）。 */
+/** Internal: resolve a categories array into id → {halfLifeHours, baseline} (missing items use defaults). */
 function resolveCategories(categories: unknown): Record<EmotionId, { halfLifeHours: number | null; baseline: number }> {
   const map: Record<EmotionId, { halfLifeHours: number | null; baseline: number }> = {} as Record<
     EmotionId,
@@ -93,9 +94,7 @@ function resolveCategories(categories: unknown): Record<EmotionId, { halfLifeHou
   return map;
 }
 
-/**
- * 解析模型置信度（0..100 有限数值，clamp 后返回；非法输入回 0）。
- */
+/** Parse a model confidence value (finite number 0..100, clamped; invalid input → 0). */
 export function parseConfidence(v: unknown): number {
   const n = Number(v);
   if (!Number.isFinite(n)) return 0;
@@ -103,9 +102,9 @@ export function parseConfidence(v: unknown): number {
 }
 
 /**
- * 清洗情绪配置 → §2 完整结构：
+ * Sanitize emotion config → the §2 full structure:
  * {updateEnabled, blend 0..1, debounceMinutes 0.05..1440, timeoutMs 1000..60000,
- *  minConfidence 0..100 默认 50, categories[8 项，按 EMOTION_IDS 顺序，缺失用默认；calm.halfLifeHours 恒 null]}。
+ *  minConfidence 0..100 default 50, categories[8 items, EMOTION_IDS order, missing uses default; calm.halfLifeHours always null]}.
  */
 export interface EmotionConfig {
   updateEnabled: boolean;
@@ -116,7 +115,7 @@ export interface EmotionConfig {
   categories: EmotionCategory[];
 }
 
-/** 会话级情绪更新参数（不含 categories；类别配置见 SessionState.emotionCategories）。 */
+/** Agent-level emotion-update params (without categories; category config lives in AgentState.emotionCategories). */
 export interface EmotionUpdateCfg {
   updateEnabled: boolean;
   blend: number;
@@ -168,8 +167,8 @@ export function sanitizeEmotionConfig(raw: unknown): EmotionConfig {
 }
 
 /**
- * 归一化：8 值 clamp≥0 后除以总和，和恒 1；全 0 → 基线分布。
- * 缺失/非法值按 0 处理。
+ * Normalize: clamp the 8 values ≥0 then divide by the sum, always summing to 1; all-zero → baseline
+ * distribution. Missing/invalid values are treated as 0.
  */
 export function normalizeEmotions(values: unknown): EmotionMap {
   const src = (values && typeof values === 'object' && !Array.isArray(values)) ? values as Record<string, unknown> : {};
@@ -188,8 +187,10 @@ export function normalizeEmotions(values: unknown): EmotionMap {
 }
 
 /**
- * 从情绪类别配置提取回退基线并归一化为初始分布：baseline 单一数据源（既是回退目标，也是新会话初始分布）。
- * categories 缺失/非法回退默认类别；输出恒为归一化的 8 类分布。
+ * Extract the fallback baseline from emotion category config and normalize into an initial
+ * distribution: baseline is the single source of truth (both the regression target and the new-agent
+ * initial distribution). Missing/invalid categories fall back to defaults; output is always a
+ * normalized 8-emotion distribution.
  */
 export function baselineEmotions(categories: unknown): EmotionMap {
   const cats = resolveCategories(categories);
@@ -199,8 +200,8 @@ export function baselineEmotions(categories: unknown): EmotionMap {
 }
 
 /**
- * 事件效果应用：在分布上叠加 deltas（百分点），逐值 clamp≥0 后整体归一。
- * values/deltas 缺失或非法不 throw。
+ * Apply event effect: add deltas (percentage points) onto the distribution, clamp each ≥0 then
+ * renormalize. Missing/invalid values or deltas do not throw.
  */
 export function applyEmotionDeltas(values: unknown, deltas: unknown): EmotionMap {
   const base = normalizeEmotions(values);
@@ -214,8 +215,8 @@ export function applyEmotionDeltas(values: unknown, deltas: unknown): EmotionMap
 }
 
 /**
- * 向目标分布混合：rate 钳 0..1；对每情绪 v ← v + (t−v)·rate；输出 normalizeEmotions；
- * target 缺键/非法值保持 v 不变（SCHEDULE-TYPES §3，情绪漂移用）。
+ * Blend toward a target distribution: rate clamped 0..1; per emotion v ← v + (t−v)·rate; output is
+ * normalizeEmotions; a missing/invalid target key keeps v unchanged (SCHEDULE-TYPES §3, for emotion drift).
  */
 export function blendToward(emotions: unknown, target: unknown, rate: unknown): EmotionMap {
   const base = normalizeEmotions(emotions);
@@ -231,9 +232,9 @@ export function blendToward(emotions: unknown, target: unknown, rate: unknown): 
 }
 
 /**
- * 读取时推进：对每个非平静情绪 i，p ← base + (p−base)·exp(−Δt/τ)（Δt 小时）；
- * calm = max(0, 1 − Σ非平静 p)；最后整体归一。返回 {values, updatedAt:now}。
- * 缺失值按基线起步；now ≤ updatedAt 时不衰减（仅归一）。
+ * Advance on read: for each non-calm emotion i, p ← base + (p−base)·exp(−Δt/τ) (Δt hours);
+ * calm = max(0, 1 − Σ non-calm p); finally renormalized. Returns {values, updatedAt:now}.
+ * Missing values start from baseline; now ≤ updatedAt → no decay (normalize only).
  */
 export function advanceEmotions(
   categories: unknown,
@@ -272,9 +273,7 @@ export interface TopEmotion {
   percent: number;
 }
 
-/**
- * 前 n 名情绪（按占比降序，同值按 EMOTION_IDS 顺序）：[{id, name, percent(整数)}]。
- */
+/** Top n emotions (by share descending, ties by EMOTION_IDS order): [{id, name, percent(integer)}]. */
 export function topEmotions(values: unknown, n = 3): TopEmotion[] {
   const dist = normalizeEmotions(values);
   const cap = Number.isInteger(n) ? Math.max(1, n) : 3;

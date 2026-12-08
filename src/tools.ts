@@ -1,8 +1,9 @@
 /**
- * openclaw-psyche-flow — 7 个模型工具（纯 JSON Schema + async execute，永不 throw）。
+ * openclaw-psyche-flow — 7 model tools (pure JSON Schema + async execute, never throw).
  *
- * 工具 execute 返回 { content:[{type:'text',text}], details }，任何异常都转成文本错误而非抛出。
- * 会话身份经白名单二次校验（fail-closed），会话态经 store 读写。
+ * Each tool's execute returns { content:[{type:'text',text}], details }; any exception is converted
+ * into a textual error rather than being thrown.
+ * The agent identity is re-checked against the whitelist (fail-closed); agent state is read/written via the store.
  */
 import crypto from 'node:crypto';
 import { clamp } from './utils.js';
@@ -11,17 +12,17 @@ import {
   sanitizeEvents, validateEventGroups, parseCron, type RandomEvent,
 } from './events.js';
 import { resolveConfig, sanitizeScheduleTypes, type ResolvedConfig } from './config.js';
-import { defaultSessionState, resolveSessionState } from './state.js';
-import type { SessionState } from './types.js';
+import { defaultAgentState, resolveAgentState } from './state.js';
+import type { AgentState } from './types.js';
 import type { ScheduleTypeDef } from './energy.js';
-import type { SessionStateStore } from './state-store.js';
+import type { AgentStateStore } from './state-store.js';
 import { authorizeTool, type AgentContextLike } from './whitelist.js';
 
 const MAX_TOOL_ENTRIES = 50;
 
-/** 工具工厂依赖。 */
+/** Dependencies for the tool factory. */
 export interface ToolDeps {
-  store: SessionStateStore;
+  store: AgentStateStore;
   getConfig: () => ResolvedConfig;
   setConfig: (next: ResolvedConfig) => void;
 }
@@ -41,7 +42,7 @@ function fail(summary: string): ToolResult {
   return { content: [{ type: 'text', text: summary }], details: { ok: false, summary } };
 }
 
-/** 与 OpenClaw 的 AnyAgentTool 相容（参数用纯 JSON Schema，运行时宿主按 JSON 解析）。 */
+/** Compatible with OpenClaw's AnyAgentTool (parameters use pure JSON Schema; the runtime host parses them as JSON). */
 export interface AnyTool {
   name: string;
   label?: string;
@@ -50,13 +51,13 @@ export interface AnyTool {
   execute: ExecuteFn;
 }
 
-/* ------------------------------------------------ 事件条目校验 */
+/* ------------------------------------------------ Event entry validation */
 
 function describeEvent(ev: RandomEvent): string {
   return `${ev.name}（cron ${ev.cron}，概率 ${Math.round(ev.probability * 100)}%，持续 ${ev.durationMinutes} 分钟）`;
 }
 
-/** 按 id 增量合并 scheduleTypes（保留现有会话级速率，覆盖传入项），再统一清洗。 */
+/** Incrementally merge scheduleTypes by id (keep existing agent-level rates, override with incoming items), then sanitize. */
 function mergeScheduleTypes(current: ScheduleTypeDef[], incoming: unknown): ScheduleTypeDef[] {
   if (!Array.isArray(incoming)) return current;
   const merged = current.map((t) => ({ ...t })) as Array<Record<string, unknown>>;
@@ -77,7 +78,7 @@ interface ValidateEventEntryResult {
   entry?: Partial<RandomEvent>;
 }
 
-/** 校验单个事件条目（add 需 name/text/cron；update 允许部分字段）。 */
+/** Validate a single event entry (add requires name/text/cron; update allows partial fields). */
 function validateEventEntry(raw: unknown, partial: boolean): ValidateEventEntryResult {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: '条目必须是对象' };
@@ -111,7 +112,7 @@ function validateEventEntry(raw: unknown, partial: boolean): ValidateEventEntryR
     } else entry.cron = e.cron.trim();
   } else if (!partial) problems.push('缺少 cron');
 
-  if (e.probability !== undefined) {
+  if (e.probability !== undefined && e.probability !== null) {
     const n = Number(e.probability);
     if (!Number.isFinite(n)) problems.push('probability 必须是数字');
     else entry.probability = clamp(n, 0, 1);
@@ -129,10 +130,9 @@ function validateEventEntry(raw: unknown, partial: boolean): ValidateEventEntryR
     else entry.durationMinutes = clamp(n, 1, 1440);
   } else if (!partial) entry.durationMinutes = 60;
 
-  const deltaKey = e.sleepinessDelta !== undefined ? 'sleepinessDelta' : (e.energyDelta !== undefined ? 'energyDelta' : undefined);
-  if (deltaKey) {
-    const n = Number(e[deltaKey]);
-    if (!Number.isFinite(n)) problems.push(`${deltaKey} 必须是数字`);
+  if (e.sleepinessDelta !== undefined) {
+    const n = Number(e.sleepinessDelta);
+    if (!Number.isFinite(n)) problems.push('sleepinessDelta 必须是数字');
     else entry.sleepinessDelta = clamp(n, -50, 50);
   } else if (!partial) entry.sleepinessDelta = 0;
 
@@ -159,9 +159,9 @@ function validateEventEntry(raw: unknown, partial: boolean): ValidateEventEntryR
   return { ok: true, entry };
 }
 
-/* ------------------------------------------------ 工具工厂 */
+/* ------------------------------------------------ Tool factory */
 
-/** 一次 add/update/remove 的公共入参。 */
+/** Common input parsing for a single add/update/remove. */
 function parseEntryList(params: Record<string, unknown>): { entries: unknown[]; error?: string } {
   const raw = params.entries;
   if (!Array.isArray(raw) || raw.length === 0) return { entries: [], error: 'entries 必须是非空数组' };
@@ -172,26 +172,25 @@ function parseEntryList(params: Record<string, unknown>): { entries: unknown[]; 
 export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   const { store, getConfig, setConfig } = deps;
 
-  /** 提取并校验当前会话（fail-closed）：身份来自注册时的可信 toolContext，而非模型参数。 */
-  async function sessionFor(): Promise<{ state: SessionState; sessionKey: string; sessionId: string } | null> {
+  /** Resolve and validate the current agent (fail-closed): identity comes from the trusted toolContext at registration, not from model params. */
+  async function agentFor(): Promise<{ state: AgentState; agentId: string } | null> {
     const cfg = getConfig();
     const decision = authorizeTool(ctx, cfg);
-    if (!decision.allowed || !decision.sessionKey) return null;
-    const state = await store.get(decision.sessionKey);
-    const sessionId = ctx.sessionId && ctx.sessionId.trim() !== '' ? ctx.sessionId.trim() : decision.sessionKey;
-    return { state, sessionKey: decision.sessionKey, sessionId };
+    if (!decision.allowed || !decision.agentId) return null;
+    const state = await store.get(decision.agentId);
+    return { state, agentId: decision.agentId };
   }
 
   /* ---------------------------- psyche_schedule_set */
   const scheduleSet: AnyTool = {
     name: 'psyche_schedule_set',
     description:
-      '添加、修改或删除日程（作息表）。默认（scope=session）只改当前会话的专属日程；scope=global 会修改所有会话共享的全局主日程，且仅当管理员在 openclaw.json 开启 allowSharedWrites 后才允许使用。date 支持今天起未来一年内的任意日期，可一次批量添加多条；weekday 1-7 表示每周循环。type 七类：normal 其他 / sleep 睡眠 / rest 休息 / work 工作 / sport 运动 / social 社交 / leisure 娱乐——睡眠与休息降低困倦感，工作/运动/社交/娱乐增加困倦感，各类别还会让情绪向对应状态缓慢漂移。',
+      '添加、修改或删除日程（作息表）。默认（scope=agent）只改当前 agent 的专属日程；scope=global 会修改所有 agent 共享的全局主日程，且仅当管理员在 openclaw.json 开启 allowSharedSchedule 后才允许使用。date 支持今天起未来一年内的任意日期，可一次批量添加多条；weekday 1-7 表示每周循环。type 七类：normal 其他 / sleep 睡眠 / rest 休息 / work 工作 / sport 运动 / social 社交 / leisure 娱乐——睡眠与休息降低困倦感，工作/运动/社交/娱乐增加困倦感，各类别还会让情绪向对应状态缓慢漂移。',
     parameters: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['add', 'update', 'remove'], description: '操作类型' },
-        scope: { type: 'string', enum: ['session', 'global'], description: 'session=当前会话专属（默认）；global=所有会话共享主日程，需管理员开启 allowSharedWrites' },
+        scope: { type: 'string', enum: ['agent', 'global'], description: 'agent=当前 agent 专属（默认）；global=所有 agent 共享主日程，需管理员开启 allowSharedSchedule' },
         entries: {
           type: 'array',
           items: {
@@ -223,13 +222,13 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         const { entries, error } = parseEntryList(params);
         if (error) return fail(error);
 
-        const scope = params.scope === 'global' ? 'global' : 'session';
+        const scope = params.scope === 'global' ? 'global' : 'agent';
         let tz = cfg.timezone;
-        let session: { state: SessionState; sessionKey: string } | null = null;
-        if (scope === 'session') {
-          session = await sessionFor();
-          if (!session) return fail('无法确定当前会话，请稍后重试');
-          tz = resolveSessionState(session.state, cfg).timezone;
+        let agent: { state: AgentState; agentId: string } | null = null;
+        if (scope === 'agent') {
+          agent = await agentFor();
+          if (!agent) return fail('无法确定当前 agent，请稍后重试');
+          tz = resolveAgentState(agent.state, cfg).timezone;
         }
 
         const problems: string[] = [];
@@ -258,24 +257,24 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         if (cleaned.length === 0) return fail('没有可处理的条目');
 
         if (scope === 'global') {
-          if (!cfg.allowSharedWrites) {
-            return fail('scope=global 需要管理员在 openclaw.json 开启 allowSharedWrites 后才能写入全局主日程；默认只能改本会话专属日程。');
+          if (!cfg.allowSharedSchedule) {
+            return fail('scope=global 需要管理员在 openclaw.json 开启 allowSharedSchedule 后才能写入全局主日程；默认只能改本 agent 专属日程。');
           }
-          const authed = await sessionFor();
-          if (!authed) return fail('无法确定当前会话，请稍后重试');
+          const authed = await agentFor();
+          if (!authed) return fail('无法确定当前 agent，请稍后重试');
           const oldItems = cfg.scheduleItems;
           const result = applySchedule(oldItems, action as string, cleaned);
           setConfig(resolveConfig({ ...cfg, scheduleItems: result.items }));
-          return ok(`已写入全局日程（所有会话共享，仅因用户明确要求执行）：${result.changed} 项已变更${result.errors.length > 0 ? `；${result.errors.join('；')}` : ''}`);
+          return ok(`已写入全局日程（所有 agent 共享，仅因用户明确要求执行）：${result.changed} 项已变更${result.errors.length > 0 ? `；${result.errors.join('；')}` : ''}`);
         }
 
-        const oldItems = session!.state.scheduleItems;
+        const oldItems = agent!.state.scheduleItems;
         const result = applySchedule(oldItems, action as string, cleaned);
-        session!.state.scheduleItems = result.items;
-        session!.state.updatedAt = Date.now();
-        await store.set(session!.sessionKey, session!.state);
+        agent!.state.scheduleItems = result.items;
+        agent!.state.updatedAt = Date.now();
+        await store.set(agent!.agentId, agent!.state);
         const problems2 = result.errors.length > 0 ? `；${result.errors.join('；')}` : '';
-        return ok(`已写入本会话专属日程：${result.changed} 项已变更${problems2}`);
+        return ok(`已写入本 agent 专属日程：${result.changed} 项已变更${problems2}`);
       } catch (error) {
         return fail(`操作失败：${(error as Error)?.message ?? String(error)}`);
       }
@@ -285,12 +284,12 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_schedule_query */
   const scheduleQuery: AnyTool = {
     name: 'psyche_schedule_query',
-    description: '查询日程安排（作息表）。缺省返回合并视图（全局主日程 + 本会话专属日程）；scope=session 只查本会话专属日程；scope=global 只查全局主日程。可以按今天、明天、本周或全部范围查看。',
+    description: '查询日程安排（作息表）。缺省返回合并视图（全局主日程 + 本 agent 专属日程）；scope=agent 只查本 agent 专属日程；scope=global 只查全局主日程。可以按今天、明天、本周或全部范围查看。',
     parameters: {
       type: 'object',
       properties: {
         range: { type: 'string', enum: ['today', 'tomorrow', 'week', 'all'], description: '查询范围，默认 week' },
-        scope: { type: 'string', enum: ['session', 'global'], description: 'session=仅本会话；global=仅全局；缺省=合并视图' },
+        scope: { type: 'string', enum: ['agent', 'global'], description: 'agent=仅本 agent；global=仅全局；缺省=合并视图' },
       },
       additionalProperties: false,
     },
@@ -298,19 +297,19 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
       try {
         const cfg = getConfig();
         const range = ['today', 'tomorrow', 'week', 'all'].includes(String(params.range)) ? String(params.range) : 'week';
-        const scope = ['session', 'global'].includes(String(params.scope)) ? String(params.scope) : 'merged';
+        const scope = ['agent', 'global'].includes(String(params.scope)) ? String(params.scope) : 'merged';
         let items;
         let tz = cfg.timezone;
         if (scope === 'global') {
-          const authed = await sessionFor();
-          if (!authed) return fail('无法确定当前会话，请稍后重试');
+          const authed = await agentFor();
+          if (!authed) return fail('无法确定当前 agent，请稍后重试');
           items = cfg.scheduleItems;
         } else {
-          const session = await sessionFor();
-          if (!session) return fail('无法确定当前会话，请稍后重试');
-          const own = session.state.scheduleItems;
-          items = scope === 'session' ? own : [...cfg.scheduleItems, ...own];
-          tz = resolveSessionState(session.state, cfg).timezone;
+          const agent = await agentFor();
+          if (!agent) return fail('无法确定当前 agent，请稍后重试');
+          const own = agent.state.scheduleItems;
+          items = scope === 'agent' ? own : [...cfg.scheduleItems, ...own];
+          tz = resolveAgentState(agent.state, cfg).timezone;
         }
         let summary = formatScheduleText(items, range, Date.now(), tz);
         if (summary.trim() === '') summary = '当前没有任何日程安排。';
@@ -324,7 +323,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_event_set */
   const eventSet: AnyTool = {
     name: 'psyche_event_set',
-    description: '添加、修改或删除本会话的随机事件（定时心情事件）。cron 五个字段顺序为「分钟 小时 星期 日期 月份」（星期 1=周一…7=周日，各字段 AND 语义，星期与日期/月份只能设置一侧，支持 *、单值、逗号列表、范围与步进）；cron 决定何时掷骰，probability（0..1）决定该时刻是否发生，同一互斥组内各事件概率之和不能超过 1。',
+    description: '添加、修改或删除本 agent 的随机事件（定时心情事件）。cron 五个字段顺序为「分钟 小时 星期 日期 月份」（星期 1=周一…7=周日，各字段 AND 语义，星期与日期/月份只能设置一侧，支持 *、单值、逗号列表、范围与步进）；cron 决定何时掷骰，probability（0..1）决定该时刻是否发生，同一互斥组内各事件概率之和不能超过 1。',
     parameters: {
       type: 'object',
       properties: {
@@ -360,8 +359,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         }
         const { entries, error } = parseEntryList(params);
         if (error) return fail(error);
-        const session = await sessionFor();
-        if (!session) return fail('无法确定当前会话，请稍后重试');
+        const agent = await agentFor();
+        if (!agent) return fail('无法确定当前 agent，请稍后重试');
 
         const problems: string[] = [];
         const cleaned: Array<Partial<RandomEvent>> = [];
@@ -389,7 +388,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         if (problems.length > 0) return fail(problems.join('；'));
         if (cleaned.length === 0) return fail('没有可处理的条目');
 
-        const current = resolveSessionState(session.state, getConfig()).randomEvents;
+        const current = resolveAgentState(agent.state, getConfig()).randomEvents;
         let items = current.slice();
         const done: RandomEvent[] = [];
         let removed = 0;
@@ -433,9 +432,9 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           return fail(group.error || '随机事件互斥组概率和超过 1');
         }
 
-        session.state.randomEvents = items;
-        session.state.updatedAt = Date.now();
-        await store.set(session.sessionKey, session.state);
+        agent.state.randomEvents = items;
+        agent.state.updatedAt = Date.now();
+        await store.set(agent.agentId, agent.state);
 
         const verb = action === 'add' ? '已添加' : action === 'update' ? '已更新' : '已删除';
         const lines: string[] = [];
@@ -443,7 +442,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         else if (done.length > 0) lines.push(`${verb} ${done.length} 个事件：${done.map(describeEvent).join('；')}`);
         for (const p of problems) lines.push(p);
         if (lines.length === 0) lines.push('没有发生任何变更');
-        return ok(`已写入本会话随机事件：${lines.join('；')}`);
+        return ok(`已写入本 agent 随机事件：${lines.join('；')}`);
       } catch (error) {
         return fail(`操作失败：${(error as Error)?.message ?? String(error)}`);
       }
@@ -453,13 +452,13 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_event_query */
   const eventQuery: AnyTool = {
     name: 'psyche_event_query',
-    description: '查看本会话已配置的随机事件（定时心情事件）列表与随机事件开关状态。cron 字段序为「分钟 小时 星期 日期 月份」；cron 决定何时掷骰，probability 决定该时刻是否发生。',
+    description: '查看本 agent 已配置的随机事件（定时心情事件）列表与随机事件开关状态。cron 字段序为「分钟 小时 星期 日期 月份」；cron 决定何时掷骰，probability 决定该时刻是否发生。',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_toolCallId, _params) {
       try {
-        const session = await sessionFor();
-        if (!session) return fail('无法确定当前会话，请稍后重试');
-        const resolved = resolveSessionState(session.state, getConfig());
+        const agent = await agentFor();
+        if (!agent) return fail('无法确定当前 agent，请稍后重试');
+        const resolved = resolveAgentState(agent.state, getConfig());
         const events = resolved.randomEvents;
         const lines = [`随机事件${resolved.randomEventsEnabled === true ? '已开启' : '已关闭'}，共 ${events.length} 个：`];
         for (const ev of events) lines.push(`- ${describeEvent(ev)}`);
@@ -474,11 +473,11 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_set */
   const configSet: AnyTool = {
     name: 'psyche_config_set',
-    description: '修改自己的心理状态设置。默认（scope=session）只改当前会话自己的设置；scope=template 才写入全局模板（作为新会话默认值），且仅当管理员在 openclaw.json 开启 allowSharedWrites 后才允许。可修改：timezone 时区、budgetChars 注入预算、refreshMinutes 时间粒度、randomEventsEnabled 随机事件开关、randomEvents 随机事件列表、emotions 情绪自动更新（updateEnabled/blend/debounceMinutes/timeoutMs/minConfidence/categories——categories 的 baseline 同时决定新会话初始情绪分布）、sleepinessCfg 困倦速率（drainPerReplyChar/idlePerHour）、initialSleepiness 初始困倦（scope=template 为新会话初始困倦，scope=session 为立即把当前困倦设为该值）、scheduleTypes 日程类型速率（按 id 配置 sleepinessPerHour 与 emotionBias，增量合并）、voiceOutput 语音输出开关（开启后按心情/困倦感提示本会话发语音的概率，供配了 TTS 模型的 agent 使用）。会话白名单只能由用户在 openclaw.json 管理，本工具不能修改。',
+    description: '修改自己的心理状态设置。默认（scope=agent）只改当前 agent 自己的设置；scope=template 才写入全局模板（作为新 agent 默认值），且仅当管理员在 openclaw.json 开启 allowTemplateWrites 后才允许。可修改：timezone 时区、budgetChars 注入预算、refreshMinutes 时间粒度、randomEventsEnabled 随机事件开关、randomEvents 随机事件列表、emotions 情绪自动更新（updateEnabled/blend/debounceMinutes/timeoutMs/minConfidence/categories——categories 的 baseline 同时决定新 agent 初始情绪分布）、sleepinessCfg 困倦速率（drainPerReplyChar/idlePerHour）、sleepiness 当前困倦（仅 scope=agent，立即把当前困倦设为 0..100 的某个值）、initialSleepiness 初始困倦（仅 scope=template，作为新 agent 初始困倦）、scheduleTypes 日程类型速率（按 id 配置 sleepinessPerHour 与 emotionBias，增量合并）、voiceOutput 语音输出开关（仅 scope=agent，开启后按心情/困倦感提示本 agent 发语音的概率，供配了 TTS 模型的 agent 使用）。agent 白名单只能由用户在 openclaw.json 管理，本工具不能修改。',
     parameters: {
       type: 'object',
       properties: {
-        scope: { type: 'string', enum: ['session', 'template'], description: 'session=写入当前会话自己的设置（默认）；template=写入全局模板（作为新会话默认值，需管理员开启 allowSharedWrites）' },
+        scope: { type: 'string', enum: ['agent', 'template'], description: 'agent=写入当前 agent 自己的设置（默认）；template=写入全局模板（作为新 agent 默认值，需管理员开启 allowTemplateWrites）' },
         patch: {
           type: 'object',
           additionalProperties: true,
@@ -495,8 +494,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
           return fail('patch 必须是对象');
         }
-        const scope = params.scope === 'template' ? 'template' : 'session';
-        const allowed = ['timezone', 'budgetChars', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'initialSleepiness', 'scheduleTypes', 'voiceOutput'];
+        const scope = params.scope === 'template' ? 'template' : 'agent';
+        const allowed = ['timezone', 'budgetChars', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'initialSleepiness', 'sleepiness', 'scheduleTypes', 'voiceOutput'];
         const filtered: Record<string, unknown> = {};
         const ignored: string[] = [];
         for (const key of Object.keys(patch as Record<string, unknown>)) {
@@ -507,33 +506,41 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           return fail(ignored.length > 0 ? `没有可修改的字段（未知键：${ignored.join('、')}）` : 'patch 不能为空');
         }
 
-        // emotions 部分覆盖：缺 categories 时继承当前模板类别，避免意外回退默认类别。
+        // Partial override for emotions: when categories is missing, inherit the current template categories to avoid
+        // accidentally falling back to the default categories.
         const resolvedPatch: Record<string, unknown> = { ...filtered };
         if (resolvedPatch.emotions && typeof resolvedPatch.emotions === 'object' && !Array.isArray(resolvedPatch.emotions)) {
           resolvedPatch.emotions = { ...cfg.emotions, ...(resolvedPatch.emotions as Record<string, unknown>) };
         }
 
-        // scope=template：写全局模板（新会话初始值）；scheduleTypes 按 id 增量合并（与工具描述一致）。
+        // scope=template: write the global template (defaults for new agents); scheduleTypes is merged by id
+        // (consistent with the tool description).
         if (scope === 'template') {
-          if (!cfg.allowSharedWrites) {
-            return fail('scope=template 需要管理员在 openclaw.json 开启 allowSharedWrites 后才能写入全局模板；默认只能改本会话自己的设置。');
+          if (!cfg.allowTemplateWrites) {
+            return fail('scope=template 需要管理员在 openclaw.json 开启 allowTemplateWrites 后才能写入全局模板；默认只能改本 agent 自己的设置。');
           }
-          const authed = await sessionFor();
-          if (!authed) return fail('无法确定当前会话，请稍后重试');
+          const authed = await agentFor();
+          if (!authed) return fail('无法确定当前 agent，请稍后重试');
           const templatePatch: Record<string, unknown> = { ...resolvedPatch };
+          // Agent-only fields never enter the template (sleepiness=set current sleepiness now; voiceOutput=this agent's voice switch).
+          const agentOnly = ['sleepiness', 'voiceOutput'];
+          const skipped = agentOnly.filter((k) => { const has = k in templatePatch; if (has) delete templatePatch[k]; return has; });
           if (Array.isArray(templatePatch.scheduleTypes)) {
             templatePatch.scheduleTypes = mergeScheduleTypes(cfg.scheduleTypes, templatePatch.scheduleTypes);
           }
           const next = resolveConfig({ ...cfg, ...templatePatch });
           setConfig(next);
-          return ok(`已更新全局模板（新会话初始值）：${Object.keys(filtered).join('、')}${ignored.length > 0 ? `；已忽略未知键：${ignored.join('、')}` : ''}`);
+          const updated = Object.keys(filtered).filter((k) => !agentOnly.includes(k));
+          const skippedNote = skipped.length > 0 ? `；以下仅对当前 agent 生效（请改用 scope=agent）：${skipped.join('、')}` : '';
+          const ignoredNote = ignored.length > 0 ? `；已忽略未知键：${ignored.join('、')}` : '';
+          return ok(`已更新全局模板（新 agent 初始值）：${updated.join('、') || '（无）'}${skippedNote}${ignoredNote}`);
         }
 
-        // scope=session（默认）：写当前会话自己的设置。
-        const session = await sessionFor();
-        if (!session) return fail('无法确定当前会话，请稍后重试');
+        // scope=agent (default): write the current agent's own settings.
+        const agent = await agentFor();
+        if (!agent) return fail('无法确定当前 agent，请稍后重试');
         const next = resolveConfig({ ...cfg, ...resolvedPatch });
-        const st = session.state;
+        const st = agent.state;
         const changed: string[] = [];
         if ('timezone' in filtered) { st.timezone = next.timezone; changed.push('timezone'); }
         if ('budgetChars' in filtered) { st.budgetChars = next.budgetChars; changed.push('budgetChars'); }
@@ -552,12 +559,17 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           changed.push('emotions');
         }
         if ('sleepinessCfg' in filtered) { st.sleepinessCfg = next.sleepinessCfg; changed.push('sleepinessCfg'); }
-        if ('initialSleepiness' in filtered) { st.sleepiness = next.initialSleepiness; st.sleepinessAt = Date.now(); changed.push('initialSleepiness'); }
-        if ('scheduleTypes' in filtered) { st.scheduleTypes = mergeScheduleTypes(resolveSessionState(st, cfg).scheduleTypes, filtered.scheduleTypes); changed.push('scheduleTypes'); }
+        // sleepiness=set current sleepiness now (agent semantics); initialSleepiness is kept here as a compatibility alias (legacy behavior).
+        const sleepPatch = 'sleepiness' in filtered ? filtered.sleepiness : ('initialSleepiness' in filtered ? filtered.initialSleepiness : undefined);
+        if (sleepPatch !== undefined) {
+          const v = Number(sleepPatch);
+          if (Number.isFinite(v)) { st.sleepiness = clamp(v, 0, 100); st.sleepinessAt = Date.now(); changed.push('sleepiness'); }
+        }
+        if ('scheduleTypes' in filtered) { st.scheduleTypes = mergeScheduleTypes(resolveAgentState(st, cfg).scheduleTypes, filtered.scheduleTypes); changed.push('scheduleTypes'); }
         if ('voiceOutput' in filtered) { st.voiceOutput = next.voiceOutput; changed.push('voiceOutput'); }
         st.updatedAt = Date.now();
-        await store.set(session.sessionKey, st);
-        return ok(`已更新本会话配置：${changed.join('、')}${ignored.length > 0 ? `；已忽略未知键：${ignored.join('、')}` : ''}`);
+        await store.set(agent.agentId, st);
+        return ok(`已更新本 agent 配置：${changed.join('、')}${ignored.length > 0 ? `；已忽略未知键：${ignored.join('、')}` : ''}`);
       } catch (error) {
         return fail(`配置无效：${(error as Error)?.message ?? String(error)}`);
       }
@@ -572,9 +584,9 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
     async execute(_toolCallId, _params) {
       try {
         const cfg = getConfig();
-        const session = await sessionFor();
-        if (!session) return fail('无法确定当前会话，请稍后重试');
-        const st = resolveSessionState(session.state, cfg);
+        const agent = await agentFor();
+        if (!agent) return fail('无法确定当前 agent，请稍后重试');
+        const st = resolveAgentState(agent.state, cfg);
         const lines = [
           `时区：${st.timezone}；注入预算 ${st.budgetChars} 字；时间粒度 ${st.refreshMinutes} 分钟`,
           `情绪自动更新：${st.emotionUpdate.updateEnabled ? '开启' : '关闭'}，混合比 ${Math.round(st.emotionUpdate.blend * 100)}%，置信度门槛 ${Math.round(st.emotionUpdate.minConfidence)}%`,
@@ -583,7 +595,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           `随机事件：${st.randomEventsEnabled ? '开启' : '关闭'}，共 ${st.randomEvents.length} 个`,
           `语音输出：${st.voiceOutput ? '开启' : '关闭'}`,
         ];
-        const wl = cfg.allSessions ? '全部会话' : `${cfg.whitelist.length} 个会话`;
+        const wl = cfg.allSessions ? '全部 agent' : `${cfg.whitelist.length} 个 agent`;
         lines.push(`白名单：${wl}（白名单仅可在 openclaw.json 修改）`);
         return ok(lines.join('\n'));
       } catch (error) {
@@ -596,7 +608,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   const stateReset: AnyTool = {
     name: 'psyche_state_reset',
     description:
-      '把当前会话的心理状态重置为模板初始值。scope=all（默认）整体重置；也可单独重置某一类：emotions=情绪分布与情绪历史、sleepiness=困倦值、schedule=本会话专属日程、events=随机事件运行时状态（进行中效果/冷却/掷骰记录）、config=各项配置参数（时区/注入预算/时间粒度/情绪更新参数/情绪类别/困倦速率/日程速率/随机事件列表与开关）。',
+      '把当前 agent 的心理状态重置为模板初始值。scope=all（默认）整体重置；也可单独重置某一类：emotions=情绪分布与情绪历史、sleepiness=困倦值、schedule=本 agent 专属日程、events=随机事件运行时状态（进行中效果/冷却/掷骰记录）、config=各项配置参数（时区/注入预算/时间粒度/情绪更新参数/情绪类别/困倦速率/日程速率/随机事件列表与开关）。',
     parameters: {
       type: 'object',
       properties: {
@@ -611,18 +623,18 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
     async execute(_toolCallId, params) {
       try {
         const cfg = getConfig();
-        const session = await sessionFor();
-        if (!session) return fail('无法确定当前会话，请稍后重试');
+        const agent = await agentFor();
+        if (!agent) return fail('无法确定当前 agent，请稍后重试');
         const scope = ['all', 'emotions', 'sleepiness', 'schedule', 'events', 'config'].includes(String(params.scope))
           ? String(params.scope)
           : 'all';
-        const fresh = defaultSessionState(session.sessionId, cfg);
+        const fresh = defaultAgentState(agent.agentId, cfg);
         if (scope === 'all') {
-          await store.set(session.sessionKey, fresh);
-          return ok('已整体重置当前会话状态为模板初始值（情绪/困倦/日程/事件/配置均已还原）。');
+          await store.set(agent.agentId, fresh);
+          return ok('已整体重置当前 agent 状态为模板初始值（情绪/困倦/日程/事件/配置均已还原）。');
         }
 
-        const st = session.state;
+        const st = agent.state;
         const now = Date.now();
         const label: Record<string, string> = { emotions: '情绪', sleepiness: '困倦', schedule: '日程', events: '随机事件', config: '配置' };
         if (scope === 'emotions') {
@@ -639,7 +651,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           st.eventLastHit = {};
           st.eventLastMinute = {};
         } else if (scope === 'config') {
-          // 配置覆盖字段删除即回 unset（读取时回退全局 config）。
+          // Deleting config override fields reverts them to unset (reads fall back to the global config).
           delete st.timezone;
           delete st.budgetChars;
           delete st.refreshMinutes;
@@ -652,8 +664,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           delete st.voiceOutput;
         }
         st.updatedAt = now;
-        await store.set(session.sessionKey, st);
-        return ok(`已重置当前会话的${label[scope]}为模板初始值。`);
+        await store.set(agent.agentId, st);
+        return ok(`已重置当前 agent 的${label[scope]}为模板初始值。`);
       } catch (error) {
         return fail(`重置失败：${(error as Error)?.message ?? String(error)}`);
       }

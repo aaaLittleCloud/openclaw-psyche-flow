@@ -49,10 +49,20 @@ test('sanitizeTemplateState：非对象/非法输入回 null', () => {
   assert.equal(sanitizeTemplateState([]), null);
 });
 
-test('allowSharedWrites 不进模板持久化（管理员开关恒来自 pluginConfig）', () => {
-  const cfg = resolveConfig({ allowSharedWrites: true, timezone: 'UTC' });
+test('管理员开关不进模板持久化（allowSharedSchedule/allowTemplateWrites 恒来自 pluginConfig）', () => {
+  const cfg = resolveConfig({ allowSharedSchedule: true, allowTemplateWrites: true, timezone: 'UTC' });
   const t = templateFromConfig(cfg);
-  assert.equal('allowSharedWrites' in t, false, '模板不应包含 allowSharedWrites');
-  const round = sanitizeTemplateState({ allowSharedWrites: true, timezone: 'UTC' });
-  assert.equal('allowSharedWrites' in round, false, '恶意模板携带的 allowSharedWrites 也应被剥离');
+  assert.equal('allowSharedSchedule' in t, false, '模板不应包含 allowSharedSchedule');
+  assert.equal('allowTemplateWrites' in t, false, '模板不应包含 allowTemplateWrites');
+  const round = sanitizeTemplateState({ allowSharedSchedule: true, allowTemplateWrites: true, timezone: 'UTC' });
+  assert.equal('allowSharedSchedule' in round, false, '恶意模板携带的 allowSharedSchedule 也应被剥离');
+  assert.equal('allowTemplateWrites' in round, false, '恶意模板携带的 allowTemplateWrites 也应被剥离');
+});
+
+test('voiceOutput 不进模板持久化（agent 级开关，仅 scope=agent 可改）', () => {
+  const cfg = resolveConfig({ voiceOutput: true, timezone: 'UTC' });
+  const t = templateFromConfig(cfg);
+  assert.equal('voiceOutput' in t, false, '模板不应包含 voiceOutput');
+  const round = sanitizeTemplateState({ voiceOutput: true, timezone: 'UTC' });
+  assert.equal('voiceOutput' in round, false, '恶意模板携带的 voiceOutput 也应被剥离');
 });

@@ -1,13 +1,13 @@
 /**
- * openclaw-psyche-flow — 共享领域类型（无任何 import，供各模块引用，避免循环依赖）。
+ * openclaw-psyche-flow — shared domain types (no imports, referenced by all modules to avoid cycles).
  *
- * 会话态为 openKeyedStoreV2 中 session:<sessionKey> 的值，经 sanitizeSessionState 形状校验。
+ * Agent state is the value at agent:<agentId> in openKeyedStoreV2, shape-checked by sanitizeAgentState.
  */
 import type { EmotionMap, EmotionCategory, EmotionUpdateCfg } from './emotions.js';
 import type { SleepinessCfg, ScheduleTypeDef } from './energy.js';
 import type { ScheduleItem } from './schedule.js';
 
-/** 随机事件（定时心情事件）。 */
+/** Random event (scheduled mood event). */
 export interface RandomEvent {
   id: string;
   name: string;
@@ -21,7 +21,7 @@ export interface RandomEvent {
   exclusiveGroup: string;
 }
 
-/** 进行中的事件效果。 */
+/** In-progress event effect. */
 export interface ActiveEffect {
   eventId: string;
   id: string;
@@ -30,26 +30,26 @@ export interface ActiveEffect {
   endsAt: number;
 }
 
-/** 单条心情历史。 */
+/** A single mood-history entry. */
 export interface MoodHistoryEntry {
   at: number;
   reason: string;
 }
 
 /**
- * 会话级状态（持久化形态，经过形状校验）。
+ * Agent-level state (persisted shape, after shape-checking).
  *
- * 运行时字段（version/sessionId/updatedAt/sleepiness/sleepinessAt/emotions/
+ * Runtime fields (version/agentId/updatedAt/sleepiness/sleepinessAt/emotions/
  * lastMoodUpdate/moodHistory/activeEffects/eventLastHit/eventLastMinute/scheduleItems/
- * injectionEnabled）恒存在；
- * 「配置覆盖」字段（sleepinessCfg/timezone/budgetChars/refreshMinutes/emotionUpdate/
- * emotionCategories/scheduleTypes/randomEvents/randomEventsEnabled/voiceOutput）默认
- * 不落盘（unset），仅在 agent 通过 config_set scope=session 显式覆盖后才存在；
- * 读取时用 resolveSessionState(state, config) 回退全局值。
+ * injectionEnabled) always exist;
+ * "config-override" fields (sleepinessCfg/timezone/budgetChars/refreshMinutes/emotionUpdate/
+ * emotionCategories/scheduleTypes/randomEvents/randomEventsEnabled/voiceOutput) default to
+ * not persisted (unset), and only exist after an agent explicitly overrides them via
+ * config_set scope=agent; on read, resolveAgentState(state, config) falls back to global values.
  */
-export interface SessionState {
+export interface AgentState {
   version: 1;
-  sessionId: string;
+  agentId: string;
   updatedAt: number;
   sleepiness: number;
   sleepinessAt: number;
@@ -64,7 +64,7 @@ export interface SessionState {
   moodHistory: MoodHistoryEntry[];
   activeEffects: ActiveEffect[];
   eventLastHit: Record<string, number>;
-  eventLastMinute: Record<string, string>;
+  eventLastMinute: Record<string, number>;
   scheduleItems: ScheduleItem[];
   scheduleTypes?: ScheduleTypeDef[];
   randomEvents?: RandomEvent[];
@@ -73,7 +73,7 @@ export interface SessionState {
   injectionEnabled: boolean;
 }
 
-/** 供 rollDailyEvents 消费的随机事件配置形态（随机事件开关 + 列表）。 */
+/** Random-event config shape consumed by rollDailyEvents (switch + list). */
 export interface RandomEventsConfigLike {
   randomEventsEnabled?: unknown;
   randomEvents?: unknown;

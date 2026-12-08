@@ -1,42 +1,55 @@
 /**
- * openclaw-psyche-flow — 随机事件（移植自 DSH 版 lib/events.mjs，CRON-EVENTS §1-§4）。
+ * openclaw-psyche-flow — random events (ported from DSH lib/events.mjs, CRON-EVENTS §1-§4).
  *
- * 事件按 cron 定时触发（字段序：分钟 小时 星期 日期 月份，全 AND 语义），
- * 每个匹配分钟至多掷一次骰（eventLastMinute 按分钟闸）；命中且冷却到期才应用效果；
- * 效果 = emotionDeltas（情绪分布增量）+ sleepinessDelta（困倦感增量，正向 = 更困）；
- * exclusiveGroup（非空）内的事件同组同一分钟至多一个生效（组内首个命中即停）；
- * forceRoll 忽略 cron/probability/每分钟闸/冷却，直接应用。全部返回新 state，不修改入参。
+ * Events fire on a cron schedule (field order: minute hour weekday date month, all AND semantics);
+ * each matching minute rolls the dice at most once (eventLastMinute is the per-minute gate); the
+ * effect applies only on a hit whose cooldown has expired. Effect = emotionDeltas (emotion
+ * distribution increments) + sleepinessDelta (sleepiness increment, positive = sleepier);
+ * events sharing a non-empty exclusiveGroup have at most one firing per minute (first hit in the
+ * group stops it); forceRoll ignores cron/probability/per-minute gate/cooldown and applies directly.
+ * All functions return a new state and never mutate the input.
  */
 import crypto from 'node:crypto';
 import { clamp, sanitizeInlineText } from './utils.js';
 import { timeInZone, isValidTimezone } from './schedule.js';
 import { applyEmotionDeltas, EMOTION_IDS } from './emotions.js';
-import type { RandomEvent, RandomEventsConfigLike, SessionState, ActiveEffect } from './types.js';
+import type { RandomEvent, RandomEventsConfigLike, AgentState, ActiveEffect } from './types.js';
 
-/** 数值字段：非有限数回退默认值，否则钳制到 [min,max]。 */
+/** Numeric field: non-finite falls back to default, otherwise clamped to [min,max]. */
 function num(v: unknown, def: number, min: number, max: number): number {
   const n = Number(v);
   if (!Number.isFinite(n)) return def;
   return clamp(n, min, max);
 }
 
-/** 5 字段取值范围：分钟 0-59、小时 0-23、星期 1-7（1=周一）、日期 1-31、月份 1-12。 */
+/**
+ * probability parsing: an explicit finite number is clamped to 0..1; null/undefined/invalid → default 0.5.
+ * (Number(null)=0, so null must be excluded explicitly, otherwise it would be misread as 0.)
+ */
+function probabilityOf(v: unknown): number {
+  if (v === null || v === undefined) return 0.5;
+  const n = Number(v);
+  return Number.isFinite(n) ? clamp(n, 0, 1) : 0.5;
+}
+
+/** 5-field value ranges: minute 0-59, hour 0-23, weekday 1-7 (1=Mon), date 1-31, month 1-12. */
 const FIELD_RANGES: ReadonlyArray<readonly [number, number]> = [[0, 59], [0, 23], [1, 7], [1, 31], [1, 12]];
 
-/** 事件字段统一默认值（sanitizeEvents 缺省回退用）。 */
+/** Unified event-field defaults (sanitizeEvents missing-value fallback). */
 export const DEFAULT_EVENT_VALUES = Object.freeze({ cooldownDays: 1, durationMinutes: 60 });
 
 /**
- * 解析 cron 字符串 → 5 个字段的允许值数组（升序去重），语法非法返回 null。
- * 每字段支持：`*`（任意）、单值、逗号列表、范围 a-b、步进（`*` 后接 /n，或 a-b/n）。
- * 互斥规则：星期字段 与（日期/月份字段）两侧只能设一侧——星期非 `*` 时，日期与月份必须都为 `*`；
- * 日期与月份同侧可同时设置。
+ * Parse a cron string → array of allowed values for the 5 fields (ascending, deduped); returns null
+ * on invalid syntax. Each field supports: `*` (any), single value, comma list, range a-b, step
+ * (`*` followed by /n, or a-b/n). Mutex rule: the weekday field and the (date/month) fields can only
+ * be set on one side — when weekday is not `*`, both date and month must be `*`; date and month on
+ * the same side may be set together.
  */
 export function parseCron(cron: unknown): number[][] | null {
   if (typeof cron !== 'string') return null;
   const parts = cron.trim().split(/\s+/);
   if (parts.length !== 5) return null;
-  // 星期 与（日期/月份）互斥：星期非 * 时另一侧必须全为 *
+  // weekday and (date/month) are mutually exclusive: when weekday is non-*, the other side must be all '*'.
   if (parts[2] !== '*' && (parts[3] !== '*' || parts[4] !== '*')) return null;
   const out: number[][] = [];
   for (let i = 0; i < 5; i += 1) {
@@ -91,8 +104,8 @@ export function parseCron(cron: unknown): number[][] | null {
 }
 
 /**
- * cron 是否匹配 now（timezone 时区；非法 cron → false）。
- * 字段序：分钟 小时 星期(1=周一) 日期 月份，全部按 AND 语义。
+ * Whether a cron matches now (in the given timezone; invalid cron → false).
+ * Field order: minute hour weekday(1=Mon) date month, all AND semantics.
  */
 export function cronMatches(cron: unknown, now: unknown, timezone: unknown): boolean {
   const parsed = parseCron(cron);
@@ -109,8 +122,9 @@ export function cronMatches(cron: unknown, now: unknown, timezone: unknown): boo
 }
 
 /**
- * cron 归一（校验/一致性比较用）：显式字符串 → trim 后须 ≤100 字符且 parseCron 合法（否则回退 '* * * * *'）；
- * 显式非字符串/空串 → '* * * * *'；缺省 → 默认 '0 9 * * *'。
+ * Normalize a cron (for validation / consistency comparison): explicit string → must be ≤100 chars
+ * after trim and parseCron-valid (otherwise fall back to '* * * * *'); explicit non-string/empty
+ * → '* * * * *'; absent → default '0 9 * * *'.
  */
 function normalizedCron(item: unknown): string {
   const it = (item && typeof item === 'object') ? item as Record<string, unknown> : {};
@@ -124,15 +138,15 @@ function normalizedCron(item: unknown): string {
 }
 
 /**
- * 清洗事件数组（上限 50 条，超出丢弃尾部）：id 去重；cron 决定"何时掷骰"（默认 '0 9 * * *'，
- * 非法或超 100 字符回退 '* * * * *'），probability 决定"是否发生"（0..1 默认 0.5）；
- * 旧 dailyProbability（无显式 probability 时）迁移为 cron='0 9 * * *' + probability=旧值；
- * cooldownDays 0..30、durationMinutes 1..1440；emotionDeltas 仅保留 EMOTION_IDS 8 键、每值 clamp −0.5..0.5；
- * exclusiveGroup 非法/缺省为 ''。
- * 宽松处理（供磁盘加载/迁移）：
- * ① 同一非空互斥组内 cron 与组首不一致的成员被丢弃（顺序不变）；
- * ② 组概率和 >1（容差 1e-9）按比例缩放到 1。
- * 交互式保存的硬拒绝由 validateEventGroups 负责。
+ * Sanitize an event array (cap 50, drop the tail beyond it): id dedup; cron decides "when to roll"
+ * (default '0 9 * * *', invalid or >100 chars fall back to '* * * * *'), probability decides
+ * "whether it happens" (0..1, default 0.5); cooldownDays 0..30, durationMinutes 1..1440;
+ * emotionDeltas keeps only the 8 EMOTION_IDS keys, each clamped −0.5..0.5; invalid/absent
+ * exclusiveGroup → ''.
+ * Lenient handling (for disk load / migration):
+ * ① members of the same non-empty group whose cron differs from the group head are dropped (order preserved);
+ * ② a group probability sum >1 (tolerance 1e-9) is rescaled proportionally to 1.
+ * The hard rejection on interactive save is done by validateEventGroups.
  */
 export function sanitizeEvents(raw: unknown): RandomEvent[] {
   if (!Array.isArray(raw)) return [];
@@ -140,22 +154,20 @@ export function sanitizeEvents(raw: unknown): RandomEvent[] {
   const out: RandomEvent[] = [];
   for (const item of raw as Array<Record<string, unknown>>) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    if (out.length >= 50) break; // 事件数上限 50
+    if (out.length >= 50) break; // event cap 50
     const id = typeof item.id === 'string' ? item.id.trim() : '';
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const emotionDeltas: Record<string, number> = {};
     if (item.emotionDeltas && typeof item.emotionDeltas === 'object' && !Array.isArray(item.emotionDeltas)) {
       for (const [k, v] of Object.entries(item.emotionDeltas as Record<string, unknown>)) {
-        if (!EMOTION_IDS.includes(k as (typeof EMOTION_IDS)[number])) continue; // 只保留 8 类情绪键
+        if (!EMOTION_IDS.includes(k as (typeof EMOTION_IDS)[number])) continue; // keep only the 8 emotion keys
         const n = Number(v);
         if (Number.isFinite(n)) emotionDeltas[k] = clamp(n, -0.5, 0.5);
       }
     }
-    // probability：显式 > 旧 dailyProbability > 默认 0.5
-    let probability = 0.5;
-    if (Number.isFinite(Number(item.probability))) probability = clamp(Number(item.probability), 0, 1);
-    else if (Number.isFinite(Number(item.dailyProbability))) probability = clamp(Number(item.dailyProbability), 0, 1);
+    // probability: explicit 0..1, null/absent/invalid 0.5
+    const probability = probabilityOf(item.probability);
     const group = typeof item.exclusiveGroup === 'string' ? item.exclusiveGroup.trim() : '';
     out.push({
       id,
@@ -168,13 +180,12 @@ export function sanitizeEvents(raw: unknown): RandomEvent[] {
       probability,
       cooldownDays: num(item.cooldownDays, DEFAULT_EVENT_VALUES.cooldownDays, 0, 30),
       durationMinutes: num(item.durationMinutes, DEFAULT_EVENT_VALUES.durationMinutes, 1, 1440),
-      // 兼容旧字段 energyDelta（与 sleepinessDelta 等价；OpenClaw manifest 旧 schema 曾用 energyDelta）
-      sleepinessDelta: num(item.sleepinessDelta !== undefined ? item.sleepinessDelta : item.energyDelta, 0, -50, 50),
+      sleepinessDelta: num(item.sleepinessDelta, 0, -50, 50),
       emotionDeltas,
       exclusiveGroup: group === '' ? '' : [...group].slice(0, 50).join(''),
     });
   }
-  // 互斥组 cron 一致性（磁盘加载宽松）：与组首 cron 不一致的成员丢弃，顺序不变
+  // Exclusive-group cron consistency (lenient on disk load): drop members whose cron differs from the group head, order preserved.
   const groupCrons = new Map<string, string>();
   for (const ev of out) {
     if (ev.exclusiveGroup === '') continue;
@@ -183,7 +194,7 @@ export function sanitizeEvents(raw: unknown): RandomEvent[] {
   const filtered = out.filter(
     (ev) => ev.exclusiveGroup === '' || ev.cron === groupCrons.get(ev.exclusiveGroup),
   );
-  // 互斥组概率和 ≤1：超出按比例缩放到 1（确定性；顺序不变）
+  // Exclusive-group probability sum ≤1: rescale proportionally to 1 when exceeded (deterministic; order preserved).
   const groupSums = new Map<string, number>();
   for (const ev of filtered) {
     if (ev.exclusiveGroup === '') continue;
@@ -203,11 +214,11 @@ export function sanitizeEvents(raw: unknown): RandomEvent[] {
 export type EventGroupsValidation = { ok: false; error: string } | null;
 
 /**
- * 校验互斥组（交互式保存用）：
- * ① cron 一致性：组内任一事件 cron ≠ 组首事件 cron → {ok:false, error:'互斥组「X」内事件的定时不一致（cron 必须相同）'}；
- * ② 概率和（浮点容差 1e-9）：任一非空 exclusiveGroup 的概率总和 >1 → {ok:false, error:'互斥组「X」的概率总和 Y 超过 1'}。
- * 全部合规（或输入非数组）→ null。概率缺失/非法按默认 0.5 计，越界钳 0..1；
- * cron 比较用 normalizedCron（与 sanitizeEvents 的落盘口径一致）。
+ * Validate exclusive groups (for interactive save):
+ * ① cron consistency: any group member's cron ≠ group head's cron → {ok:false, error:'events in exclusive group "X" have inconsistent timing (cron must match)'};
+ * ② probability sum (float tolerance 1e-9): any non-empty exclusiveGroup's total >1 → {ok:false, error:'exclusive group "X" probability sum Y exceeds 1'}.
+ * All compliant (or non-array input) → null. Missing/invalid probability counts as default 0.5,
+ * out-of-range clamped 0..1; cron comparison uses normalizedCron (same on-disk convention as sanitizeEvents).
  */
 export function validateEventGroups(events: unknown): EventGroupsValidation {
   if (!Array.isArray(events)) return null;
@@ -215,7 +226,7 @@ export function validateEventGroups(events: unknown): EventGroupsValidation {
   const groupSums = new Map<string, number>();
   for (const item of events as Array<Record<string, unknown>>) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    // 与 sanitizeEvents 的生存规则对齐：无合法 id 的条目会被净化丢弃，不参与校验。
+    // Aligned with sanitizeEvents survival rules: entries without a valid id are dropped on sanitize, so they don't participate.
     const id = typeof item.id === 'string' ? item.id.trim() : '';
     if (!id) continue;
     const group = typeof item.exclusiveGroup === 'string' ? item.exclusiveGroup.trim() : '';
@@ -225,8 +236,7 @@ export function validateEventGroups(events: unknown): EventGroupsValidation {
     else if (groupCrons.get(group) !== cron) {
       return { ok: false, error: `互斥组「${group}」内事件的定时不一致（cron 必须相同）` };
     }
-    const n = Number(item.probability);
-    const prob = Number.isFinite(n) ? clamp(n, 0, 1) : 0.5;
+    const prob = probabilityOf(item.probability);
     groupSums.set(group, (groupSums.get(group) ?? 0) + prob);
   }
   for (const [group, sum] of groupSums) {
@@ -237,8 +247,8 @@ export function validateEventGroups(events: unknown): EventGroupsValidation {
   return null;
 }
 
-/** 把一个事件的效果应用到 state（sleepiness/emotions/activeEffects/eventLastHit）。 */
-function applyEvent(st: SessionState, ev: RandomEvent, to: number): void {
+/** Apply one event's effect to the state (sleepiness/emotions/activeEffects/eventLastHit). */
+function applyEvent(st: AgentState, ev: RandomEvent, to: number): void {
   st.sleepiness = clamp(st.sleepiness + ev.sleepinessDelta, 0, 100);
   st.emotions = applyEmotionDeltas(st.emotions, ev.emotionDeltas);
   st.activeEffects.push({
@@ -251,8 +261,8 @@ function applyEvent(st: SessionState, ev: RandomEvent, to: number): void {
   st.eventLastHit[ev.id] = to;
 }
 
-/** 防御性浅克隆会话态（复制将被变异的嵌套容器，保持 rollDailyEvents 纯函数语义）。 */
-function cloneState(state: SessionState): SessionState {
+/** Defensive shallow clone of agent state (copies nested containers that will be mutated, keeping rollDailyEvents pure). */
+function cloneState(state: AgentState): AgentState {
   return {
     ...state,
     emotions: { ...state.emotions },
@@ -263,31 +273,25 @@ function cloneState(state: SessionState): SessionState {
 }
 
 /**
- * 惰性触发（状态访问时推进）：仅当 config.randomEventsEnabled。
- * minuteKey = 'YYYY-MM-DD HH:mm±HH'（含 UTC 偏移，防时区切换导致同分钟重掷或跨时区抑制）；
- * 对每个事件：cronMatches 为真 且 eventLastMinute[id] ≠ minuteKey → 消耗该分钟并（冷却到期时）掷 probability；
- * 命中 → 应用效果。cron 不匹配不消耗分钟；命中与否都写 eventLastMinute。
- * exclusiveGroup（非空）内同一分钟至多一个生效（组内首个命中即停，冷却/未命中不阻塞后续）。
- * 返回新 state（调用方保存）。
+ * Lazy trigger (advanced on state access): only when config.randomEventsEnabled.
+ * minuteKey = UTC minutes since the epoch (Math.floor(to / 60000), timezone-independent, fully
+ * avoiding the fragility of parsing timezone-offset strings, while naturally preventing re-roll in
+ * the same minute and re-roll/suppression across timezone switches);
+ * for each event: cronMatches is true AND eventLastMinute[id] ≠ minuteKey → consume that minute and
+ * (when cooldown has expired) roll probability; a hit → apply the effect. A cron miss does not
+ * consume the minute; eventLastMinute is written whether or not it hits.
+ * Within a (non-empty) exclusiveGroup at most one fires per minute (first hit in the group stops it;
+ * cooldown/miss does not block the rest).
+ * Returns a new state (the caller saves it).
  */
-export function rollDailyEvents(state: SessionState, config: RandomEventsConfigLike, now: unknown, timezone: unknown): SessionState {
+export function rollDailyEvents(state: AgentState, config: RandomEventsConfigLike, now: unknown, timezone: unknown): AgentState {
   const cfg = (config && typeof config === 'object' && !Array.isArray(config)) ? config as Record<string, unknown> : {};
   const st = cloneState(state);
   const to = Number.isFinite(now as number) ? Number(now) : Date.now();
   if (cfg.randomEventsEnabled !== true) return st;
-  const t = timeInZone(to, timezone);
-  let offset = '';
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: isValidTimezone(timezone) ? String(timezone) : undefined, timeZoneName: 'shortOffset' })
-      .formatToParts(new Date(to));
-    const tzPart = parts.find((p) => p.type === 'timeZoneName');
-    offset = tzPart ? tzPart.value.replace('GMT', '').replace(':00', '') : '';
-  } catch {
-    // 时区非法：回退无偏移标记（timeInZone 内部同样回退系统时区）。
-  }
-  const minuteKey = `${t.dateISO} ${t.hhmm}${offset === 'Z' || offset === '' ? '' : ` ${offset}`}`;
+  const minuteKey = Math.floor(to / 60000);
   const events = sanitizeEvents(cfg.randomEvents);
-  // 组内成员下标（按配置数组顺序）；'' 不参与互斥
+  // Group member indices (in config array order); '' does not participate in exclusivity.
   const groupMembers = new Map<string, number[]>();
   for (let i = 0; i < events.length; i += 1) {
     const g = events[i].exclusiveGroup;
@@ -299,7 +303,7 @@ export function rollDailyEvents(state: SessionState, config: RandomEventsConfigL
     const lastHit = st.eventLastHit[ev.id];
     return Number.isFinite(lastHit) && (to - lastHit) < ev.cooldownDays * 86400e3;
   };
-  /** 掷一个事件；返回是否命中生效。cron 不匹配 → 不消耗分钟。 */
+  /** Roll one event; returns whether it fired. A cron miss does not consume the minute. */
   const rollOne = (ev: RandomEvent): boolean => {
     if (st.eventLastMinute[ev.id] === minuteKey) return false;
     if (!cronMatches(ev.cron, to, timezone)) return false;
@@ -315,7 +319,7 @@ export function rollDailyEvents(state: SessionState, config: RandomEventsConfigL
     if (ev.exclusiveGroup !== '') {
       if (doneGroups.has(ev.exclusiveGroup)) continue;
       doneGroups.add(ev.exclusiveGroup);
-      // 组内按配置顺序依次掷：冷却/未命中不阻塞后续、命中一个即停止本组
+      // Roll members in config order: cooldown/miss does not block the rest, one hit stops this group.
       for (const mi of groupMembers.get(ev.exclusiveGroup)!) {
         if (rollOne(events[mi])) break;
       }
@@ -326,16 +330,16 @@ export function rollDailyEvents(state: SessionState, config: RandomEventsConfigL
   return st;
 }
 
-/** 过期清理：过滤 endsAt≤now 的 activeEffects，返回新 state。 */
-export function expireEvents(state: SessionState, now: unknown): SessionState {
+/** Expiry cleanup: filter activeEffects with endsAt≤now, return a new state. */
+export function expireEvents(state: AgentState, now: unknown): AgentState {
   const st = cloneState(state);
   const to = Number.isFinite(now as number) ? Number(now) : Date.now();
   st.activeEffects = st.activeEffects.filter((e) => Number.isFinite(e.endsAt) && e.endsAt > to);
   return st;
 }
 
-/** 当前生效事件（先过期再返回，不修改入参）：{eventId,name,text,endsAt}[]。 */
-export function activeEvents(state: SessionState, now: unknown): Array<{ eventId: string; name: string; text: string; endsAt: number }> {
+/** Currently active events (expire first, then return, without mutating input): {eventId,name,text,endsAt}[]. */
+export function activeEvents(state: AgentState, now: unknown): Array<{ eventId: string; name: string; text: string; endsAt: number }> {
   const to = Number.isFinite(now as number) ? Number(now) : Date.now();
   const arr = Array.isArray(state.activeEffects) ? state.activeEffects : [];
   return arr
@@ -349,23 +353,21 @@ export function activeEvents(state: SessionState, now: unknown): Array<{ eventId
 }
 
 /**
- * 立即掷（面板"立即掷一次"）：忽略 cron/probability/每分钟闸/冷却/exclusiveGroup 组闸，
- * 对指定事件（eventId 缺省 → 全部）直接应用一次；不更新 eventLastMinute/eventLastHit 之外的分钟标记；
- * eventId 不存在时返回原状态副本。
+ * Immediate roll (panel "roll once now"): ignores cron/probability/per-minute gate/cooldown/exclusiveGroup
+ * group gate, applies once directly to the specified event (eventId absent → all); writes eventLastHit
+ * (cooldown marker) but not eventLastMinute (per-minute gate marker); returns a shallow copy of the
+ * original state when eventId matches no event.
  */
-export function forceRoll(state: SessionState, config: RandomEventsConfigLike, eventId: unknown, now: unknown): SessionState {
+export function forceRoll(state: AgentState, config: RandomEventsConfigLike, eventId: unknown, now: unknown): AgentState {
   const cfg = (config && typeof config === 'object' && !Array.isArray(config)) ? config as Record<string, unknown> : {};
   const st = cloneState(state);
   const to = Number.isFinite(now as number) ? Number(now) : Date.now();
   const events = sanitizeEvents(cfg.randomEvents);
   const target = eventId === undefined || eventId === null ? null : String(eventId).trim();
-  let hitAny = false;
   for (const ev of events) {
     if (target !== null && ev.id !== target) continue;
-    hitAny = true;
     applyEvent(st, ev, to);
   }
-  if (!hitAny) return st;
   return st;
 }
 
@@ -379,14 +381,15 @@ export interface EventPreviewRow {
 }
 
 /**
- * 预览未来 24 小时内每个事件的下一次 cron 触发时刻（面板"可预见性"）。
- * events = sanitizeEvents 后的数组（防御性再清洗）；state.eventLastHit 用于冷却判断。
- * 冷却中（now − eventLastHit[id] < cooldownDays 天）：blockedUntil = hit + cooldownDays·86400e3，
- * nextAt 取冷却结束后的下一次匹配（24h 内无匹配 → nextAt=null、blockedUntil 保留）。
- * 单遍扫描：外层遍历未来 1440 分钟（每分钟只调一次 Intl.DateTimeFormat.formatToParts），
- * 内层比对所有事件；输出按 nextAt 升序（null 排后），最多 20 行。
+ * Preview each event's next cron trigger within the next 24 hours (panel "foreseeability").
+ * events = the array after sanitizeEvents (defensively re-sanitized); state.eventLastHit drives the
+ * cooldown check. In cooldown (now − eventLastHit[id] < cooldownDays days): blockedUntil = hit +
+ * cooldownDays·86400e3, and nextAt is the next match after cooldown ends (no match within 24h →
+ * nextAt=null, blockedUntil kept). Single pass: outer loop over the next 1440 minutes (one
+ * Intl.DateTimeFormat.formatToParts call per minute), inner loop compares all events; output sorted
+ * by nextAt ascending (null last), at most 20 rows.
  */
-export function previewEvents(events: unknown, state: SessionState, now: unknown, timezone: unknown): EventPreviewRow[] {
+export function previewEvents(events: unknown, state: AgentState, now: unknown, timezone: unknown): EventPreviewRow[] {
   const list = sanitizeEvents(events);
   const lastHitMap = (state.eventLastHit && typeof state.eventLastHit === 'object') ? state.eventLastHit : {};
   const to = Number.isFinite(now as number) ? Number(now) : Date.now();
@@ -407,7 +410,7 @@ export function previewEvents(events: unknown, state: SessionState, now: unknown
     return { ev, parsed, blockedUntil, nextAt: null as number | null };
   });
   const pending = new Set(entries.map((_, i) => i).filter((i) => entries[i].parsed));
-  // 单遍扫描：1440 分钟，每分钟一次 formatToParts
+  // Single pass: 1440 minutes, one formatToParts per minute.
   for (let m = 1; m <= 1440 && pending.size > 0; m += 1) {
     const ts = minuteBase + m * 60000;
     const parts = dtf.formatToParts(new Date(ts));
@@ -443,5 +446,5 @@ export function previewEvents(events: unknown, state: SessionState, now: unknown
   return rows.slice(0, 20);
 }
 
-/** 供测试使用的导出（与 DSH 保持同名语义）。 */
+/** Exports for tests (same-name semantics as DSH). */
 export type { ActiveEffect, RandomEvent };

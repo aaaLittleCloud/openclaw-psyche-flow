@@ -1,11 +1,12 @@
 /**
- * openclaw-psyche-flow — 共享纯工具。
+ * openclaw-psyche-flow — shared pure utilities.
  *
- * 从 DSH 版 lib/config.mjs 拆出 clamp / deepClone / deepFreeze，避免 config.ts 与
- * emotions/energy/schedule/events 之间形成循环依赖。全部纯函数、绝不 throw。
+ * clamp / deepClone / deepFreeze are split out of DSH's lib/config.mjs to avoid a
+ * circular dependency between config.ts and emotions/energy/schedule/events.
+ * All functions are pure and never throw.
  */
 
-/** 数值钳制：非有限数返回 min；min>max 自动交换。 */
+/** Clamp a number: non-finite input returns min; min>max are swapped. */
 export function clamp(v: unknown, min: number, max: number): number {
   const n = Number(v);
   if (!Number.isFinite(n)) return min;
@@ -14,13 +15,13 @@ export function clamp(v: unknown, min: number, max: number): number {
   return Math.min(hi, Math.max(lo, n));
 }
 
-/** 深拷贝（仅支持 JSON 兼容的数组/对象/原始值）。 */
+/** Deep clone (JSON-compatible arrays/objects/primitives only). */
 export function deepClone<T>(value: T): T {
   if (Array.isArray(value)) return value.map(deepClone) as unknown as T;
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      // 用 defineProperty 而非 out[k]=，规避 __proto__/constructor 等键触发的原型污染。
+      // Use defineProperty instead of out[k]= to avoid prototype pollution via __proto__/constructor keys.
       Object.defineProperty(out, k, {
         value: deepClone(v),
         enumerable: true,
@@ -33,7 +34,7 @@ export function deepClone<T>(value: T): T {
   return value;
 }
 
-/** 深冻结（返回原对象，便于链式使用）。 */
+/** Deep freeze (returns the same object for chaining). */
 export function deepFreeze<T>(value: T): T {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     Object.freeze(value);
@@ -42,12 +43,12 @@ export function deepFreeze<T>(value: T): T {
   return value;
 }
 
-/** 移除 Unicode 控制字符（Cc）与格式字符（Cf，含换行、零宽、bidi 覆盖符），防止注入提示词时被逃逸。 */
+/** Strip Unicode control (Cc) and format (Cf, incl. newline, zero-width, bidi overrides) chars to prevent prompt-injection escapes. */
 const CONTROL_CHARS_RE = /\p{Cc}|\p{Cf}/gu;
 
 /**
- * 清洗将进入提示词/上下文的用户可控文本：去控制/格式字符 + trim + 可选按字截断。
- * 非字符串输入回空串；绝不 throw。
+ * Sanitize user-controllable text before it enters the prompt/context: strip control/format
+ * chars + trim + optional per-codepoint truncation. Non-string input → empty string; never throws.
  */
 export function sanitizeInlineText(input: unknown, maxChars?: number): string {
   let s = typeof input === 'string' ? input : '';

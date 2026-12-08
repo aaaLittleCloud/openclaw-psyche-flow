@@ -5,7 +5,7 @@ import {
   rollDailyEvents, expireEvents, activeEvents, forceRoll, previewEvents,
   DEFAULT_EVENT_VALUES,
 } from '../src/events.ts';
-import { defaultSessionState } from '../src/state.ts';
+import { defaultAgentState } from '../src/state.ts';
 import { DEFAULT_EMOTIONS } from '../src/emotions.ts';
 
 const TZ = 'Asia/Shanghai';
@@ -21,7 +21,7 @@ const ALL_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7];
 const ALL_DATES = Array.from({ length: 31 }, (_, i) => i + 1);
 const ALL_MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
 
-const baseState = () => defaultSessionState('ev-test');
+const baseState = () => defaultAgentState('ev-test');
 const sum = (v) => Object.values(v).reduce((a, b) => a + b, 0);
 
 test('parseCron：*、单值、列表、范围、步进、去重排序', () => {
@@ -74,34 +74,53 @@ test('cronMatches：字段 AND 语义、星期 1=周一、跨分钟边界、非�
   assert.equal(cronMatches('banana', NINE_AM, TZ), false);
 });
 
-test('sanitizeEvents：cron/probability 默认、旧 dailyProbability 迁移、非法回退', () => {
+test('sanitizeEvents：cron/probability 默认、非法回退', () => {
   const out = sanitizeEvents([
     { id: 'a' },
-    { id: 'b', dailyProbability: 0.3 },
-    { id: 'c', dailyProbability: 5, cron: undefined },
+    { id: 'b', probability: 0.3 },
+    { id: 'c', cron: undefined },
     { id: 'd', cron: 'banana' },
     { id: 'e', cron: 42 },
     { id: 'f', cron: '0 7 * * *', probability: 0.6 },
     { id: 'g', probability: 5 },
-    { id: 'h', cron: '0 7 * * *', dailyProbability: 0.9 },
+    { id: 'h', cron: '0 7 * * *' },
   ]);
   const byId = Object.fromEntries(out.map((e) => [e.id, e]));
   assert.equal(byId.a.cron, '0 9 * * *');
   assert.equal(byId.a.probability, 0.5);
-  assert.equal(byId.b.cron, '0 9 * * *');
   assert.equal(byId.b.probability, 0.3);
   assert.equal(byId.c.cron, '0 9 * * *');
-  assert.equal(byId.c.probability, 1);
+  assert.equal(byId.c.probability, 0.5);
   assert.equal(byId.d.cron, '* * * * *');
   assert.equal(byId.d.probability, 0.5);
   assert.equal(byId.e.cron, '* * * * *');
   assert.equal(byId.f.cron, '0 7 * * *');
   assert.equal(byId.f.probability, 0.6);
   assert.equal(byId.g.probability, 1);
-  assert.equal(byId.h.probability, 0.9);
-  const explicit = sanitizeEvents([{ id: 'i', cron: '0 7 * * *', dailyProbability: 0.9, probability: 0.6 }]);
+  assert.equal(byId.h.cron, '0 7 * * *');
+  assert.equal(byId.h.probability, 0.5);
+  const explicit = sanitizeEvents([{ id: 'i', cron: '0 7 * * *', probability: 0.6 }]);
   assert.equal(explicit[0].probability, 0.6);
-  for (const e of out) assert.equal('dailyProbability' in e, false);
+});
+
+test('sanitizeEvents/validateEventGroups：probability 为 null 时走缺省 0.5，而非 Number(null)=0', () => {
+  const out = sanitizeEvents([
+    { id: 'a', probability: null },
+    { id: 'b', probability: undefined },
+  ]);
+  assert.equal(out[0].probability, 0.5);
+  assert.equal(out[1].probability, 0.5);
+  // 两个 null → 各 0.5，组概率和 = 1.0，合规。
+  assert.equal(validateEventGroups([
+    { id: 'a', exclusiveGroup: 'g', probability: null },
+    { id: 'b', exclusiveGroup: 'g', probability: null },
+  ]), null);
+  // null(0.5) + 0.8 = 1.3 > 1 → 拒绝。
+  const bad = validateEventGroups([
+    { id: 'a', exclusiveGroup: 'g', probability: null },
+    { id: 'b', exclusiveGroup: 'g', probability: 0.8 },
+  ]);
+  assert.equal(bad.ok, false);
 });
 
 test('sanitizeEvents：互斥组概率和 >1 → 按比例缩放到 1（确定性）', () => {
@@ -235,15 +254,15 @@ test('rollDailyEvents：匹配分钟掷一次、同分钟不重掷、cron 不匹
   const s1 = rollDailyEvents(baseState(), eventCfg, NINE_AM, TZ);
   assert.equal(s1.activeEffects.length, 1);
   assert.equal(s1.sleepiness, 10);
-  assert.equal(s1.eventLastMinute.e1, '2026-12-01 09:00 +8');
+  assert.equal(s1.eventLastMinute.e1, Math.floor(NINE_AM / 60000));
   const s2 = rollDailyEvents(s1, eventCfg, NINE_AM + 30e3, TZ);
   assert.deepEqual(s2, s1);
   const s3 = rollDailyEvents(s1, eventCfg, NINE_AM + 60e3, TZ);
   assert.equal(s3.activeEffects.length, 1);
   assert.equal(s3.sleepiness, 10);
-  assert.equal(s3.eventLastMinute.e1, '2026-12-01 09:00 +8');
+  assert.equal(s3.eventLastMinute.e1, Math.floor(NINE_AM / 60000));
   const s4 = rollDailyEvents(s3, eventCfg, NINE_AM + DAY, TZ);
-  assert.equal(s4.eventLastMinute.e1, '2026-12-02 09:00 +8');
+  assert.equal(s4.eventLastMinute.e1, Math.floor((NINE_AM + DAY) / 60000));
 });
 
 test('rollDailyEvents：效果应用——sleepiness/emotions/activeEffects/eventLastHit', () => {
@@ -266,7 +285,7 @@ test('rollDailyEvents：冷却——第 2 天跳过、第 3 天再命中', () =>
   const s2 = rollDailyEvents(s1, eventCfg, NINE_AM + DAY, TZ);
   assert.equal(s2.activeEffects.length, 1);
   assert.equal(s2.sleepiness, 10);
-  assert.equal(s2.eventLastMinute.e1, '2026-12-02 09:00 +8');
+  assert.equal(s2.eventLastMinute.e1, Math.floor((NINE_AM + DAY) / 60000));
   const s3 = rollDailyEvents(s2, eventCfg, NINE_AM + 2 * DAY, TZ);
   assert.equal(s3.activeEffects.length, 2);
   assert.equal(s3.sleepiness, 20);
@@ -284,7 +303,7 @@ test('rollDailyEvents：开关关闭不掷、probability 0 消耗分钟但不生
   assert.equal(s.sleepiness, 0);
   assert.deepEqual(s.emotions, DEFAULT_EMOTIONS());
   assert.equal(s.activeEffects.length, 0);
-  assert.equal(s.eventLastMinute.n, '2026-12-01 12:00 +8');
+  assert.equal(s.eventLastMinute.n, Math.floor(NOON / 60000));
 });
 
 test('expireEvents / activeEvents：endsAt≤now 过滤', () => {

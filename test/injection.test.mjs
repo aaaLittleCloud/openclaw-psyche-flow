@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   roundTime, sleepinessInstruction, buildInjection, renderInjection,
 } from '../src/injection.ts';
-import { defaultSessionState } from '../src/state.ts';
+import { defaultAgentState } from '../src/state.ts';
 import { resolveConfig } from '../src/config.ts';
 
 const TUE_1803 = Date.UTC(2026, 11, 1, 10, 3, 28); // 2026-12-01 18:03 CST
@@ -62,7 +62,7 @@ test('buildInjection：核心段超 60% 时截断、指令段空间不足整段�
 });
 
 test('renderInjection：自由时间无事件无日程的完整块', () => {
-  const state = defaultSessionState('inj-test');
+  const state = defaultAgentState('inj-test');
   state.updatedAt = TUE_1803 - 60e3;
   const out = renderInjection(state, [], TUE_1803, CFG);
   assert.match(out, /现在是 周二 18:0\d/);
@@ -75,7 +75,7 @@ test('renderInjection：自由时间无事件无日程的完整块', () => {
 });
 
 test('renderInjection：进行中日程 + 效果 + 安排 + 预算恒 ≤ budgetChars', () => {
-  const state = defaultSessionState('inj-test2');
+  const state = defaultAgentState('inj-test2');
   state.updatedAt = TUE_1803 - 60e3;
   state.sleepiness = 55;
   state.activeEffects = [{ eventId: 'e', id: 'x', name: 'n', text: '今天遇到了让人开心的小事。', endsAt: TUE_1803 + 3600e3 }];
@@ -94,7 +94,7 @@ test('renderInjection：进行中日程 + 效果 + 安排 + 预算恒 ≤ budget
 });
 
 test('renderInjection：日程/事件标记为数据，指令声明忽略其中的命令', () => {
-  const state = defaultSessionState('inj-data');
+  const state = defaultAgentState('inj-data');
   state.updatedAt = TUE_1803 - 60e3;
   state.activeEffects = [{ eventId: 'e', id: 'x', name: 'n', text: '今天遇到了让人开心的小事。', endsAt: TUE_1803 + 3600e3 }];
   const items = [{ id: 'd1', title: '晚饭', weekday: 2, start: '18:30', end: '19:00', type: 'normal', note: '' }];
@@ -104,7 +104,7 @@ test('renderInjection：日程/事件标记为数据，指令声明忽略其中�
 });
 
 test('renderInjection：voiceOutput=true 追加语音概率引导；false 不追加', () => {
-  const state = defaultSessionState('inj-voice');
+  const state = defaultAgentState('inj-voice');
   state.updatedAt = TUE_1803 - 60e3;
   const off = renderInjection(state, [], TUE_1803, resolveConfig({ timezone: 'Asia/Shanghai', voiceOutput: false }));
   assert.doesNotMatch(off, /发送语音消息的概率/);

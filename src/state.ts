@@ -1,13 +1,15 @@
 /**
- * openclaw-psyche-flow — 会话状态：默认工厂 + 形状清洗 + 配置回退解析。
+ * openclaw-psyche-flow — agent state: default factory + shape sanitization + config fallback resolution.
  *
- * 从 DSH 版 lib/config.mjs 的 defaultSessionState / sanitizeSessionState 裁剪而来：
- * 去掉 persona / memory / episodic 相关字段（改由 OpenClaw 的 SOUL.md / memory-core 承担）。
+ * Trimmed from DSH lib/config.mjs defaultSessionState / sanitizeSessionState (renamed here to
+ * defaultAgentState / sanitizeAgentState): drops persona / memory / episodic fields (handled by
+ * OpenClaw's SOUL.md / memory-core instead).
  *
- * 「配置覆盖」字段（sleepinessCfg / timezone / budgetChars / refreshMinutes / emotionUpdate /
- * emotionCategories / scheduleTypes / randomEvents / randomEventsEnabled / voiceOutput）默认
- * 不落盘（unset），仅 agent 通过 config_set scope=session 显式覆盖后才写入；读取时用
- * resolveSessionState(state, config) 回退全局值。sanitize 函数绝不 throw、不修改入参。
+ * "Config-override" fields (sleepinessCfg / timezone / budgetChars / refreshMinutes / emotionUpdate /
+ * emotionCategories / scheduleTypes / randomEvents / randomEventsEnabled / voiceOutput) default to
+ * not persisted (unset); they are only written after an agent explicitly overrides them via
+ * config_set scope=agent, and on read resolveAgentState(state, config) falls back to global values.
+ * The sanitize functions never throw and never mutate their input.
  */
 import crypto from 'node:crypto';
 import { clamp, sanitizeInlineText } from './utils.js';
@@ -19,16 +21,16 @@ import { sanitizeSleepinessCfg, type SleepinessCfg, type ScheduleTypeDef } from 
 import { sanitizeScheduleItems, isValidTimezone } from './schedule.js';
 import { sanitizeEvents } from './events.js';
 import { sanitizeScheduleTypes, type ResolvedConfig } from './config.js';
-import type { SessionState, RandomEvent, ActiveEffect, MoodHistoryEntry } from './types.js';
+import type { AgentState, RandomEvent, ActiveEffect, MoodHistoryEntry } from './types.js';
 import type { EmotionMap } from './emotions.js';
 
-/** 会话态文件版本号（恒 1）。 */
+/** Agent-state file version (always 1). */
 export const STATE_VERSION = 1 as const;
 
-/** 初始困倦值（0=完全清醒；与 energy.ts 只增不减模型一致）。 */
+/** Initial sleepiness (0 = fully awake; consistent with energy.ts's non-decreasing model). */
 const DEFAULT_SLEEPINESS = 0;
 
-/** 会话级情绪更新参数默认值（sanitize 回退用；与全局 emotions 默认一致）。 */
+/** Agent-level emotion-update parameter defaults (used as sanitize fallback; aligned with global emotions defaults). */
 const DEFAULT_EMOTION_UPDATE: EmotionUpdateCfg = {
   updateEnabled: true,
   blend: 0.6,
@@ -38,17 +40,18 @@ const DEFAULT_EMOTION_UPDATE: EmotionUpdateCfg = {
 };
 
 /**
- * 默认会话状态工厂（updatedAt/sleepinessAt 取同一时刻；情绪 = 基线分布）。
- * 仅包含运行时字段；「配置覆盖」字段一律不写（unset），读取时回退全局 config。
- * 传入 config 时，新会话继承其模板的初始困倦（initialSleepiness）与初始情绪基线
- * （emotions.categories.baseline）；会话专属日程（scheduleItems）恒从空开始。
+ * Default agent-state factory (updatedAt/sleepinessAt share the same instant; emotions = baseline
+ * distribution). Contains only runtime fields; "config-override" fields are always unset and fall
+ * back to global config on read. When config is given, a new agent inherits its template's initial
+ * sleepiness (initialSleepiness) and initial emotion baseline (emotions.categories.baseline);
+ * the agent's own schedule (scheduleItems) always starts empty.
  */
-export function defaultSessionState(sessionId: unknown, config?: ResolvedConfig | null): SessionState {
+export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | null): AgentState {
   const now = Date.now();
   const cfg = config ?? null;
   return {
     version: 1,
-    sessionId: String(sessionId ?? ''),
+    agentId: String(agentId ?? ''),
     updatedAt: now,
     sleepiness: cfg ? cfg.initialSleepiness : DEFAULT_SLEEPINESS,
     sleepinessAt: now,
@@ -67,7 +70,7 @@ function cleanEmotionMap(raw: unknown): EmotionMap {
   return normalizeEmotions(raw);
 }
 
-/** 清洗会话级情绪更新参数（非法值回退模板）。 */
+/** Sanitize agent-level emotion-update params (invalid values fall back to the template). */
 function sanitizeEmotionUpdateCfg(raw: unknown, fallback: EmotionUpdateCfg): EmotionUpdateCfg {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
   const num = (v: unknown, def: number, min: number, max: number): number => {
@@ -84,29 +87,22 @@ function sanitizeEmotionUpdateCfg(raw: unknown, fallback: EmotionUpdateCfg): Emo
 }
 
 /**
- * 清洗会话状态：结构缺失补默认、非法值钳制；绝不 throw、不修改入参。
- * 「配置覆盖」字段仅在原始对象显式存在时才保留并清洗，否则不写（unset，回退全局）。
- * 已按 OpenClaw 版裁剪：persona / memories / episodic / episodes / dayDraft 等字段一律不保留。
+ * Sanitize agent state: fill missing structure with defaults, clamp invalid values; never throws,
+ * never mutates input. "Config-override" fields are kept and sanitized only when explicitly present
+ * on the original object, otherwise unset (fall back to global). Trimmed for the OpenClaw version:
+ * persona / memories / episodic / episodes / dayDraft etc. are never retained.
  */
-export function sanitizeSessionState(raw: unknown): SessionState {
+export function sanitizeAgentState(raw: unknown): AgentState {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
   const now = Date.now();
-  const fallback = defaultSessionState(r.sessionId ?? '');
+  const fallback = defaultAgentState(r.agentId ?? '');
 
-  const hasSleepiness = Number.isFinite(Number(r.sleepiness));
-  const hasEnergy = Number.isFinite(Number(r.energy));
-  const sleepiness = hasSleepiness
+  const sleepiness = Number.isFinite(Number(r.sleepiness))
     ? clamp(Number(r.sleepiness), 0, 100)
-    : hasEnergy
-      ? clamp(100 - Number(r.energy), 0, 100)
-      : fallback.sleepiness;
-  const sleepinessAt = Number.isFinite(r.sleepinessAt)
-    ? Number(r.sleepinessAt)
-    : Number.isFinite(r.energyAt)
-      ? Number(r.energyAt)
-      : now;
+    : fallback.sleepiness;
+  const sleepinessAt = Number.isFinite(r.sleepinessAt) ? Number(r.sleepinessAt) : now;
 
-  // 「配置覆盖」字段：显式存在才保留并清洗；否则 unset（回退全局）。
+  // "Config-override" fields: keep and sanitize only when explicitly present; otherwise unset (fall back to global).
   const sleepinessCfg: SleepinessCfg | undefined =
     r.sleepinessCfg !== undefined ? sanitizeSleepinessCfg(r.sleepinessCfg) : undefined;
   const timezone = r.timezone !== undefined && isValidTimezone(r.timezone)
@@ -153,12 +149,13 @@ export function sanitizeSessionState(raw: unknown): SessionState {
     }
   }
 
-  const eventLastMinute: Record<string, string> = {};
+  const eventLastMinute: Record<string, number> = {};
   if (r.eventLastMinute && typeof r.eventLastMinute === 'object' && !Array.isArray(r.eventLastMinute)) {
     for (const [k, v] of Object.entries(r.eventLastMinute as Record<string, unknown>)) {
       if (Object.keys(eventLastMinute).length >= 200) break;
-      if (typeof k === 'string' && k.trim() && typeof v === 'string' && v.trim()) {
-        eventLastMinute[k.trim()] = v.trim();
+      const n = Number(v);
+      if (typeof k === 'string' && k.trim() && Number.isFinite(n)) {
+        eventLastMinute[k.trim()] = n;
       }
     }
   }
@@ -175,9 +172,9 @@ export function sanitizeSessionState(raw: unknown): SessionState {
   }
   moodHistory.sort((a, b) => b.at - a.at);
 
-  const out: SessionState = {
+  const out: AgentState = {
     version: 1,
-    sessionId: typeof r.sessionId === 'string' ? r.sessionId : fallback.sessionId,
+    agentId: typeof r.agentId === 'string' ? r.agentId : fallback.agentId,
     updatedAt: Number.isFinite(r.updatedAt) ? Number(r.updatedAt) : now,
     sleepiness,
     sleepinessAt,
@@ -200,7 +197,7 @@ export function sanitizeSessionState(raw: unknown): SessionState {
     injectionEnabled: typeof r.injectionEnabled === 'boolean' ? r.injectionEnabled : fallback.injectionEnabled,
   };
 
-  // 仅当字段显式存在时挂载（unset 字段不落盘）。
+  // Mount only when the field is explicitly present (unset fields are not persisted).
   if (sleepinessCfg !== undefined) out.sleepinessCfg = sleepinessCfg;
   if (timezone !== undefined) out.timezone = timezone;
   if (budgetChars !== undefined) out.budgetChars = budgetChars;
@@ -215,8 +212,8 @@ export function sanitizeSessionState(raw: unknown): SessionState {
   return out;
 }
 
-/** 会话态经 resolveSessionState 解析后的完整形态：配置覆盖字段必存在（已回退全局）。 */
-export interface ResolvedSessionState extends SessionState {
+/** Full agent-state shape after resolveAgentState: config-override fields are always present (already fallen back to global). */
+export interface ResolvedAgentState extends AgentState {
   sleepinessCfg: SleepinessCfg;
   timezone: string;
   budgetChars: number;
@@ -230,11 +227,12 @@ export interface ResolvedSessionState extends SessionState {
 }
 
 /**
- * 把会话态解析为「读取用完整形态」：配置覆盖字段若未显式覆盖（unset）则回退全局 config 值。
- * 返回浅拷贝（...state）+ 解析后的字段，不修改入参；仅用于读取/推进，切勿把回退值写回会话态
- * （写回会破坏 unset 隔离，使回退值固化为显式覆盖）。
+ * Resolve agent state into the "full read shape": config-override fields fall back to global config
+ * when not explicitly overridden (unset). Returns a shallow copy (...state) + resolved fields, does
+ * not mutate input; read/advance only — never write the fallback values back to agent state (that
+ * would break unset isolation and freeze fallback values as explicit overrides).
  */
-export function resolveSessionState(state: SessionState, config: ResolvedConfig): ResolvedSessionState {
+export function resolveAgentState(state: AgentState, config: ResolvedConfig): ResolvedAgentState {
   return {
     ...state,
     sleepinessCfg: state.sleepinessCfg ?? config.sleepinessCfg,

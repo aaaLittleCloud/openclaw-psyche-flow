@@ -1,17 +1,17 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveConfig, type ResolvedConfig } from "./src/config.js";
-import { SessionStateStore } from "./src/state-store.js";
+import { AgentStateStore } from "./src/state-store.js";
 import { TemplateStore, templateFromConfig, type TemplateState } from "./src/template.js";
-import { defaultSessionState, resolveSessionState } from "./src/state.js";
+import { defaultAgentState, resolveAgentState } from "./src/state.js";
 import { renderInjection } from "./src/injection.js";
 import { authorizeInjection, type AgentContextLike } from "./src/whitelist.js";
-import { advanceSessionState } from "./src/advance.js";
+import { advanceAgentState } from "./src/advance.js";
 import { advanceSleepiness, drainForReply } from "./src/energy.js";
 import { scheduleEmotionUpdate } from "./src/emotion-update.js";
 import { createTools } from "./src/tools.js";
-import type { SessionState } from "./src/types.js";
+import type { AgentState } from "./src/types.js";
 
-/** 从任意消息里尽力提取纯文本。 */
+/** Best-effort extraction of plain text from an arbitrary message. */
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) return content.map(textOf).join("");
@@ -23,7 +23,7 @@ function textOf(content: unknown): string {
   return "";
 }
 
-/** 从 agent_end 的 messages 里取最终用户/助手文本（用于困倦消耗与情绪更新）。 */
+/** Pull the final user/assistant text from agent_end's messages (used for sleepiness drain and emotion update). */
 function extractExchange(messages: unknown): { userText: string; assistantText: string } {
   let userText = "";
   let assistantText = "";
@@ -39,8 +39,8 @@ function extractExchange(messages: unknown): { userText: string; assistantText: 
   return { userText, assistantText };
 }
 
-/** 以毫秒级最小粒度做节流（agent_end 内防重入写盘）。 */
-const lastFlush = new Map<string, number>();
+/** Idempotent dedup for agent_end: a given runId is handled only once (channel-backed paths may re-dispatch). */
+const seenRuns = new Set<string>();
 
 export default definePluginEntry({
   id: "psyche-flow",
@@ -49,32 +49,35 @@ export default definePluginEntry({
     "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a classified schedule and cron random events.",
   register(api) {
     try {
-      // 1. 运行时配置（api.pluginConfig 只读快照 + 持久化模板覆盖层）
+      // 1. Runtime config (read-only api.pluginConfig snapshot + persisted template overlay).
       const pluginRaw = api.pluginConfig ?? {};
       let config: ResolvedConfig = resolveConfig(pluginRaw);
 
-      // 2. 会话态存储（openKeyedStoreV2，键 = session:<sessionKey>）
-      const backend = api.runtime.state.openKeyedStoreV2<SessionState>({
+      // 2. Agent state store (openKeyedStoreV2, key = agent:<agentId>).
+      const backend = api.runtime.state.openKeyedStoreV2<AgentState>({
         namespace: "psyche-flow",
         maxEntries: 64,
       });
-      const store = new SessionStateStore(backend, () => config);
+      const store = new AgentStateStore(backend, () => config);
 
-      // 2b. 模板持久化（独立命名空间，键 = config:template）；异步加载后叠加到 config。
+      // 2b. Template persistence (separate namespace, key = config:template); overlaid onto config after async load.
       const templateBackend = api.runtime.state.openKeyedStoreV2<TemplateState>({
         namespace: "psyche-flow-template",
         maxEntries: 8,
       });
       const templateStore = new TemplateStore(templateBackend);
-      void (async () => {
+      // Overlay the template onto config once its async load completes; both hooks await it first to avoid
+      // using an un-overlaid config on the first round.
+      const templateReady: Promise<void> = (async () => {
         const persisted = await templateStore.load();
         if (persisted) {
           config = resolveConfig({ ...pluginRaw, ...persisted });
         }
       })();
 
-      // 3. before_prompt_build：注入动态状态块（fail-closed）
-      api.on("before_prompt_build", (_event, ctx) => {
+      // 3. before_prompt_build: inject the dynamic state block (fail-closed).
+      api.on("before_prompt_build", async (_event, ctx) => {
+        await templateReady;
         const agentCtx: AgentContextLike = {
           agentId: ctx.agentId,
           sessionKey: ctx.sessionKey,
@@ -82,19 +85,20 @@ export default definePluginEntry({
           inputProvenance: ctx.inputProvenance as AgentContextLike["inputProvenance"],
         };
         const decision = authorizeInjection(agentCtx, config);
-        if (!decision.allowed || !decision.sessionKey) return;
+        if (!decision.allowed || !decision.agentId) return;
 
         const now = Date.now();
-        // 同步读缓存；首轮未命中回退默认态（带当前 config 模板；agent_end 会异步回填，下轮起生效）。
-        const base = store.peek(decision.sessionKey) ?? defaultSessionState(decision.sessionKey, config);
-        // 注入开关（对齐原版 injectionEnabled 门控，当前恒 true，防御性保留）。
+        // Sync cache read; on a first-round miss fall back to the default state (with the current config template;
+        // agent_end will backfill asynchronously and it takes effect from the next round).
+        const base = store.peek(decision.agentId) ?? defaultAgentState(decision.agentId, config);
+        // Injection switch (mirrors the original injectionEnabled gate; currently always true, kept defensively).
         if (base.injectionEnabled === false) return;
 
-        // 完整推进：情绪衰减 + 困倦推进 + 活动情绪漂移 + 随机事件掷骰 + 效果过期。
+        // Full advance: emotion decay + sleepiness advance + activity emotion drift + random-event rolls + effect expiry.
         const merged = [...config.scheduleItems, ...base.scheduleItems];
-        const next = advanceSessionState(base, config, merged, now);
-        // 状态已推进，异步落盘（best-effort，不阻塞注入）。
-        void store.set(decision.sessionKey, next);
+        const next = advanceAgentState(base, config, merged, now);
+        // State advanced; persist asynchronously (best-effort, does not block injection).
+        void store.set(decision.agentId, next);
 
         const dynamic = renderInjection(next, merged, now, config);
         return {
@@ -104,8 +108,21 @@ export default definePluginEntry({
         };
       });
 
-      // 4. agent_end：困倦消耗 + fire-and-forget 情绪自动更新
-      api.on("agent_end", (event, ctx) => {
+      // 4. agent_end: sleepiness drain + fire-and-forget emotion auto-update (idempotent per runId).
+      api.on("agent_end", async (event, ctx) => {
+        await templateReady;
+
+        // Idempotent dedup: a given runId's agent_end is handled only once (channel-backed paths may re-dispatch).
+        const runId = event.runId ?? ctx.runId;
+        if (runId) {
+          if (seenRuns.has(runId)) return;
+          seenRuns.add(runId);
+          // Bounded fallback: keep the Set from growing unbounded in extreme scenarios.
+          if (seenRuns.size > 256) {
+            for (const k of [...seenRuns.keys()].slice(0, 128)) seenRuns.delete(k);
+          }
+        }
+
         const agentCtx: AgentContextLike = {
           agentId: ctx.agentId,
           sessionKey: ctx.sessionKey,
@@ -113,64 +130,57 @@ export default definePluginEntry({
           inputProvenance: ctx.inputProvenance as AgentContextLike["inputProvenance"],
         };
         const decision = authorizeInjection(agentCtx, config);
-        if (!decision.allowed || !decision.sessionKey) return;
+        if (!decision.allowed || !decision.agentId) return;
 
         const { userText, assistantText } = extractExchange(event.messages);
-        void (async () => {
-          try {
-            const now = Date.now();
-            const key = decision.sessionKey as string;
-            const last = lastFlush.get(key) ?? 0;
-            if (now - last < 500) return;
-            lastFlush.set(key, now);
-            // 有界：会话态缓存上限为 64，此处兜底防止极端场景下该 Map 无界增长。
-            if (lastFlush.size > 256) {
-              for (const k of [...lastFlush.keys()].slice(0, 128)) lastFlush.delete(k);
-            }
+        try {
+          const now = Date.now();
+          const key = decision.agentId as string;
 
-            if (assistantText !== "") {
-              // 串行化同一会话的读-改-写，避免与情绪自动更新互相覆盖。
-              await store.withSessionLock(key, async () => {
-                const s = await store.get(key);
-                // 先按日程类型推进困倦到当前时刻，再按回复字数消耗（对齐原版 agent_end）。
-                const resolved = resolveSessionState(s, config);
-                const merged = [...config.scheduleItems, ...s.scheduleItems];
-                const advE = advanceSleepiness(s, resolved.sleepinessCfg, merged, now, resolved.timezone, resolved.scheduleTypes);
-                s.sleepiness = advE.sleepiness;
-                s.sleepinessAt = advE.sleepinessAt;
-                s.sleepiness = drainForReply(s, resolved.sleepinessCfg, [...assistantText].length);
-                s.sleepinessAt = now;
-                await store.set(key, s);
-              });
-            }
-            // 情绪更新只喂 ≤400 字的最终交换（plan §3.2），困倦消耗仍按完整回复字数（上方 drain）。
-            const userClip = [...userText].slice(0, 400).join("");
-            const assistantClip = [...assistantText].slice(0, 400).join("");
-            const exchange = userClip === "" ? assistantClip : `${userClip}\n${assistantClip}`;
-            // 失败回合跳过情绪更新（困倦 drain 已按实际回复文本执行），成功且非空才推理。
-            if (event.success === false) return;
-            scheduleEmotionUpdate(
-              store,
-              () => config,
-              (params) =>
-                api.runtime.subagent.complete({
-                  agentId: params.agentId,
-                  message: params.message,
-                  extraSystemPrompt: params.extraSystemPrompt,
-                  timeoutMs: params.timeoutMs,
-                  signal: params.signal,
-                }),
-              key,
-              decision.agentId,
-              exchange,
-            );
-          } catch (error) {
-            console.warn("psyche-flow: agent_end handling failed", error);
+          if (assistantText !== "") {
+            // Serialize the read-modify-write for a given agent to avoid clobbering the emotion auto-update.
+            await store.withAgentLock(key, async () => {
+              const s = await store.get(key);
+              // First advance sleepiness to the current moment by schedule type, then drain by reply length
+              // (mirrors the original agent_end).
+              const resolved = resolveAgentState(s, config);
+              const merged = [...config.scheduleItems, ...s.scheduleItems];
+              const advE = advanceSleepiness(s, resolved.sleepinessCfg, merged, now, resolved.timezone, resolved.scheduleTypes);
+              s.sleepiness = advE.sleepiness;
+              s.sleepinessAt = advE.sleepinessAt;
+              s.sleepiness = drainForReply(s, resolved.sleepinessCfg, [...assistantText].length);
+              s.sleepinessAt = now;
+              await store.set(key, s);
+            });
           }
-        })();
+          // Emotion update only feeds ≤400 chars of the final exchange (plan §3.2); sleepiness drain still uses the
+          // full reply length (the drain above).
+          const userClip = [...userText].slice(0, 400).join("");
+          const assistantClip = [...assistantText].slice(0, 400).join("");
+          const exchange = userClip === "" ? assistantClip : `${userClip}\n${assistantClip}`;
+          // Failed rounds skip the emotion update (the sleepiness drain already ran against the actual reply text);
+          // only successful, non-empty rounds trigger inference.
+          if (event.success === false) return;
+          scheduleEmotionUpdate(
+            store,
+            () => config,
+            (params) =>
+              api.runtime.subagent.complete({
+                agentId: params.agentId,
+                message: params.message,
+                extraSystemPrompt: params.extraSystemPrompt,
+                timeoutMs: params.timeoutMs,
+                signal: params.signal,
+              }),
+            key,
+            exchange,
+          );
+        } catch (error) {
+          console.warn("psyche-flow: agent_end handling failed", error);
+        }
       });
 
-      // 5. 七个模型工具（factory 形式：以宿主可信 toolContext 作为身份，绝不用模型参数充当身份）
+      // 5. Seven model tools (factory form: identity comes from the host's trusted toolContext, never from model params).
       const deps = {
         store,
         getConfig: () => config,

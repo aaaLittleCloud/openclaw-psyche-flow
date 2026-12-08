@@ -1,20 +1,21 @@
 /**
- * openclaw-psyche-flow — 情绪自动更新（MOOD-V2）。
+ * openclaw-psyche-flow — automatic emotion update (MOOD-V2).
  *
- * 通过 subagent.complete（工具无关的后台推理，禁用 api.runtime.llm.complete）让模型输出
- * 严格 JSON 情绪分布；置信度门槛 + 6:4 混合（模型 : 当前），失败静默降级、绝不 throw。
+ * Uses subagent.complete (tool-agnostic background inference; api.runtime.llm.complete is disabled)
+ * to have the model output a strict JSON emotion distribution; confidence gate + 6:4 blend
+ * (model : current), silent degradation on failure, never throws.
  */
 import { clamp } from './utils.js';
 import { advanceEmotions, normalizeEmotions, blendToward, EMOTION_NAMES, EMOTION_IDS, parseConfidence } from './emotions.js';
-import { resolveSessionState } from './state.js';
+import { resolveAgentState } from './state.js';
 import type { ResolvedConfig } from './config.js';
-import type { SessionStateStore } from './state-store.js';
+import type { AgentStateStore } from './state-store.js';
 
-/** 情绪更新提示词（中文，严格 JSON）。 */
+/** Emotion-update prompt (Chinese, strict JSON). */
 export const EMOTION_PROMPT =
   '你是对话伙伴的内心情绪维护者。根据最近这段对话，更新你的情绪分布（8 类各为整数百分比，和为 100）。平静是默认状态，没有明显刺激时平静应占主导；正面互动提升愉悦，吵架/冒犯提升愤怒，坏消息/难过提升悲伤，担忧提升恐惧，反感提升厌恶，意外信息提升惊讶，不屑提升轻蔑。输出严格 JSON：{"emotions":{"愉悦":..,"悲伤":..,"愤怒":..,"平静":..,"恐惧":..,"厌恶":..,"惊讶":..,"轻蔑":..},"confidence":0..100}。confidence 表示你这次判断有多确定（0=完全不确定，100=非常确定）。';
 
-/** 后台推理回调（由宿主注入 subagent.complete）。 */
+/** Background inference callback (host injects subagent.complete). */
 export type InferFn = (params: {
   agentId: string;
   message: string;
@@ -23,7 +24,7 @@ export type InferFn = (params: {
   signal: AbortSignal;
 }) => Promise<{ text: string }>;
 
-/** 剥掉 ```json 围栏。 */
+/** Strip ```json fences. */
 function stripFences(s: string): string {
   const t = String(s ?? '').trim();
   const m = t.match(/```(?:json)?\s*([\s\S]*?)```/);
@@ -35,7 +36,7 @@ interface ParsedEmotion {
   confidence: number;
 }
 
-/** 解析模型输出的严格 JSON：{emotions:{中文名:百分比}, confidence}；失败返回 null。 */
+/** Parse the model's strict JSON output: {emotions:{<name>:<percentage>}, confidence}; returns null on failure. */
 function parseEmotionJson(text: string): ParsedEmotion | null {
   try {
     if (typeof text !== 'string' || text.trim() === '') return null;
@@ -59,15 +60,14 @@ function parseEmotionJson(text: string): ParsedEmotion | null {
 }
 
 /**
- * fire-and-forget 情绪自动更新：防抖 + 置信度门槛 + 6:4 混合 + 失败静默。
- * 不 await、不 throw；调度时先写 lastMoodUpdate.at 防重入。
+ * Fire-and-forget automatic emotion update: debounce + confidence gate + 6:4 blend + silent failure.
+ * Not awaited, not thrown; on schedule, write lastMoodUpdate.at first as a re-entry guard.
  */
 export function scheduleEmotionUpdate(
-  store: SessionStateStore,
+  store: AgentStateStore,
   getConfig: () => ResolvedConfig,
   infer: InferFn,
-  sessionKey: string,
-  agentId: string | undefined,
+  agentId: string,
   exchange: string,
 ): void {
   if (exchange.trim() === '') return;
@@ -75,16 +75,16 @@ export function scheduleEmotionUpdate(
 
   void (async () => {
     try {
-      // 阶段 1（持锁）：检查开关与防抖，写入防重入占位；返回情绪更新参数快照。
-      const emo = await store.withSessionLock(sessionKey, async () => {
-        const state = await store.get(sessionKey);
-        const cfg = resolveSessionState(state, getConfig()).emotionUpdate;
+      // Phase 1 (locked): check switch and debounce, write re-entry placeholder; return emotion-update param snapshot.
+      const emo = await store.withAgentLock(agentId, async () => {
+        const state = await store.get(agentId);
+        const cfg = resolveAgentState(state, getConfig()).emotionUpdate;
         if (!cfg || cfg.updateEnabled !== true) return null;
         const debounceMs = clamp(cfg.debounceMinutes, 0.05, 1440) * 60_000;
         const last = state.lastMoodUpdate && Number.isFinite(state.lastMoodUpdate.at) ? state.lastMoodUpdate.at : 0;
         if (last > 0 && now - last < debounceMs) return null;
         state.lastMoodUpdate = { at: now, reason: '' };
-        await store.set(sessionKey, state);
+        await store.set(agentId, state);
         return { ...cfg };
       });
       if (!emo) return;
@@ -95,7 +95,7 @@ export function scheduleEmotionUpdate(
       let text = '';
       try {
         const res = await infer({
-          agentId: agentId && agentId.trim() !== '' ? agentId.trim() : getConfig().defaultAgentId,
+          agentId: agentId.trim() !== '' ? agentId.trim() : getConfig().defaultAgentId,
           message: exchange,
           extraSystemPrompt: EMOTION_PROMPT,
           timeoutMs,
@@ -103,7 +103,7 @@ export function scheduleEmotionUpdate(
         });
         text = res.text;
       } catch {
-        // 失败静默：心情保持不变
+        // Silent failure: mood stays unchanged.
         return;
       } finally {
         clearTimeout(timer);
@@ -116,10 +116,10 @@ export function scheduleEmotionUpdate(
       }
       if (parsed.confidence < emo.minConfidence) return;
 
-      // 阶段 2（持锁）：应用情绪更新（读最新、推进、混合、写回），与困倦消耗串行。
-      await store.withSessionLock(sessionKey, async () => {
-        const fresh = await store.get(sessionKey);
-        const categories = resolveSessionState(fresh, getConfig()).emotionCategories;
+      // Phase 2 (locked): apply emotion update (read latest, advance, blend, write back), serialized with sleepiness drain.
+      await store.withAgentLock(agentId, async () => {
+        const fresh = await store.get(agentId);
+        const categories = resolveAgentState(fresh, getConfig()).emotionCategories;
         const adv = advanceEmotions(categories, fresh.emotions, fresh.updatedAt, Date.now());
         const mixed = blendToward(adv.values, parsed.values, emo.blend);
         fresh.emotions = normalizeEmotions(mixed);
@@ -127,7 +127,7 @@ export function scheduleEmotionUpdate(
         fresh.lastMoodUpdate = { at: Date.now(), reason: '' };
         if (!Array.isArray(fresh.moodHistory)) fresh.moodHistory = [];
         fresh.moodHistory.unshift({ at: Date.now(), reason: '' });
-        await store.set(sessionKey, fresh);
+        await store.set(agentId, fresh);
       });
     } catch (error) {
       console.warn('psyche-flow: emotion update failed', error);

@@ -7,7 +7,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 自主维护。
 
 > [!NOTE]
-> 当前版本：0.3.0。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（117 个）。
+> 当前版本：0.3.0。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（121 个）。
 
 ---
 
@@ -17,13 +17,13 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 | --- | --- | --- |
 | 情绪分布 | 8 类情绪（愉悦/悲伤/愤怒/平静/恐惧/厌恶/惊讶/轻蔑），和恒为 1 | 非平静情绪按半衰期回归基线；后台模型每轮提出新分布，与当前 6:4 混合（带置信度门槛与防抖） |
 | 困倦感 | 0–100，初始 0 | 工作/运动等活动升高、仅睡眠/休息降低，回复每字增加、空闲按 idlePerHour 缓慢升高（默认 +2/小时）；注入为 10 档软引导（只影响语气，不截断输出） |
-| 分类日程 | 7 类活动（睡眠/休息/工作/运动/社交/娱乐/其他），每类每小时困倦速率可按会话编辑 | 睡眠/休息负向恢复、其余正向增加；进行中的活动让情绪向对应偏向漂移并调整困倦感 |
+| 分类日程 | 7 类活动（睡眠/休息/工作/运动/社交/娱乐/其他），每类每小时困倦速率可按 agent 编辑 | 睡眠/休息负向恢复、其余正向增加；进行中的活动让情绪向对应偏向漂移并调整困倦感 |
 | cron 随机事件 | 5 字段 cron + 概率掷骰 | 支持互斥组、冷却与效果时长，可增减情绪与困倦感 |
 | 白名单门控 | fail-closed | 仅白名单 agent 被注入并暴露工具 |
 
 - agent 通过模型工具维护自己的状态，插件本身不改你的配置。
 - 白名单只能由你在 `openclaw.json` 里改，模型工具碰不到。
-- 共享状态（全局主日程与模板）只有你在 `openclaw.json` 里开启 `allowSharedWrites`（默认 false）后，模型工具才能写；否则工具只改当前会话。
+- 共享状态（全局主日程与模板）只有你在 `openclaw.json` 里开启 `allowSharedSchedule` / `allowTemplateWrites`（默认 false）后，模型工具才能写；否则工具只改当前 agent。
 
 ---
 
@@ -35,7 +35,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 | 会截断 agent 的输出吗？ | **不会。** 困倦感只是 10 档软引导（影响语气），永不截断、永不阻止输出。 |
 | 不在白名单会受影响吗？ | **不会。** fail-closed：白名单之外的 agent 既不被注入、也不暴露工具。 |
 | 模型能给自己"提权"吗？ | **不能。** 白名单只能你在 `openclaw.json` 里改，`psyche_config_*` 工具改不了白名单。 |
-| 模型能改共享设置吗？ | **只有你显式开启才行。** `allowSharedWrites` 默认 false；`scope=global` / `scope=template` 写入会在你于 `openclaw.json` 开启它之前被拒绝。 |
+| 模型能改共享设置吗？ | **只有你显式开启才行。** `allowSharedSchedule` / `allowTemplateWrites` 默认 false；`scope=global` / `scope=template` 写入会在你于 `openclaw.json` 开启对应开关之前被拒绝。 |
 | 会写文件/改我的配置吗？ | **不会。** 状态存在宿主的 keyed store 里，插件不写文件、不越权改配置。 |
 
 ---
@@ -61,9 +61,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成�
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.2.2.tgz
+npm pack                       # → openclaw-psyche-flow-0.3.0.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.2.2.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.3.0.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
@@ -102,8 +102,9 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
         },
         "config": {
           "whitelist": ["main"],       // 想让哪个 agent 拥有内在状态
-          "allSessions": false,        // true 则对所有会话生效，忽略白名单
-          "allowSharedWrites": false,  // true 则允许 agent 通过工具写全局日程 / 模板
+          "allSessions": false,        // true 则对所有 agent 生效，忽略白名单
+          "allowSharedSchedule": false, // true 则允许 agent 通过工具写全局主日程（scope=global）
+          "allowTemplateWrites": false, // true 则允许 agent 通过工具写全局模板（scope=template）
           "voiceOutput": false,        // true 则按心情/困倦感在提示词里给出本轮发语音概率（给配了 TTS 的 agent 用）
           "defaultAgentId": "main",
           "timezone": "Asia/Shanghai",
@@ -126,10 +127,10 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 
 | 工具 | 作用 |
 | --- | --- |
-| `psyche_schedule_set` / `psyche_schedule_query` | 维护/查询分类日程（每周循环或单次日期；`scope=global` 需开启 `allowSharedWrites`） |
+| `psyche_schedule_set` / `psyche_schedule_query` | 维护/查询分类日程（每周循环或单次日期；`scope=global` 需开启 `allowSharedSchedule`） |
 | `psyche_event_set` / `psyche_event_query` | 维护/查询 cron 随机事件（互斥组、冷却、情绪/困倦增减） |
-| `psyche_config_set` / `psyche_config_query` | 修改/查看安全配置（时区、预算、情绪更新、困倦、随机事件、按会话的七类日程速率；`scope=template` 需开启 `allowSharedWrites`） |
-| `psyche_state_reset` | 把当前会话状态重置为模板初始值（整体重置，或单独重置情绪/困倦/日程/事件/配置） |
+| `psyche_config_set` / `psyche_config_query` | 修改/查看安全配置（时区、预算、情绪更新、困倦、随机事件、按 agent 的七类日程速率；`scope=template` 需开启 `allowTemplateWrites`） |
+| `psyche_state_reset` | 把当前 agent 状态重置为模板初始值（整体重置，或单独重置情绪/困倦/日程/事件/配置） |
 
 白名单是唯一工具改不了的东西。
 
@@ -140,27 +141,31 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `whitelist` | `[]` | 生效的 agent id（最多 10 个） |
-| `allSessions` | `false` | `true` 则对所有会话生效，忽略白名单 |
-| `allowSharedWrites` | `false` | `true` 则允许白名单 agent 通过工具写共享状态（全局日程 / 模板） |
+| `allSessions` | `false` | `true` 则对所有 agent 生效，忽略白名单 |
+| `allowSharedSchedule` | `false` | `true` 则允许白名单 agent 通过 `scope=global` 写全局主日程 |
+| `allowTemplateWrites` | `false` | `true` 则允许白名单 agent 通过 `scope=template` 写全局模板 |
+| `allowSharedWrites` | `false` | 已废弃：开启它等于同时打开上面两个开关 |
 | `timezone` | `Asia/Shanghai` | 日程/事件/时间标签所用时区 |
 | `budgetChars` | `1200` | 注入状态块的硬字符预算 |
+| `refreshMinutes` | `5` | 时间标签取整粒度（分钟） |
 | `emotions.updateEnabled` | `true` | 后台情绪自动更新开关 |
 | `emotions.blend` | `0.6` | 情绪混合比（模型:当前） |
 | `emotions.minConfidence` | `50` | 模型情绪更新的置信度门槛（0–100） |
 | `sleepinessCfg.drainPerReplyChar` | `0.01` | 每回复一个字消耗的困倦感 |
 | `sleepinessCfg.idlePerHour` | `2` | 空闲每小时增加的困倦感（0–20） |
-| `scheduleTypes` | 7 类默认 | 七类日程每小时困倦速率（睡眠/休息负向恢复，其余正向增加；按会话可编辑） |
+| `initialSleepiness` | `0` | 新 agent 的初始困倦值（0–100）；`psyche_state_reset` 也还原到此值 |
+| `scheduleTypes` | 7 类默认 | 七类日程每小时困倦速率（睡眠/休息负向恢复，其余正向增加；按 agent 可编辑） |
 | `randomEventsEnabled` | `true` | 随机事件总开关 |
 | `voiceOutput` | `false` | `true` 则在提示词里按心情/困倦感给出本轮发语音的概率（非常开心、伤心或很累时倾向发更多语音）；给配了 TTS 模型的 agent 用 |
 
-会话级覆盖（`timezone`/`budgetChars`/`refreshMinutes`/`emotions`/`sleepinessCfg`/`scheduleTypes`/`randomEventsEnabled`/`randomEvents`/`voiceOutput`）只在用 `psyche_config_set scope=session` 显式设置后才落盘；否则保持「未设置」，读取时回退到上面的全局值，会话层默认保持干净。
+agent 级覆盖（`timezone`/`budgetChars`/`refreshMinutes`/`emotions`/`sleepinessCfg`/`scheduleTypes`/`randomEventsEnabled`/`randomEvents`/`voiceOutput`）只在用 `psyche_config_set scope=agent` 显式设置后才落盘；否则保持「未设置」，读取时回退到上面的全局值，agent 层默认保持干净。
 
 ---
 
 ## 七、怎么确认它在工作
 
 ```bash
-npm test                                  # 117 个单元测试
+npm test                                  # 121 个单元测试
 npm run build                             # 类型检查 + 生成 dist/
 node scripts/register-smoke.mjs           # 校验注册的钩子与工具
 openclaw plugins inspect psyche-flow --runtime --json
@@ -179,7 +184,7 @@ openclaw plugins inspect psyche-flow --runtime --json
 | 钩子不生效 | `allowPromptInjection` / `allowConversationAccess` 没授权，设为 `true` |
 | 设置面板空白 | 装的是旧包：`inspect` 确认 `configSchema` 存在，必要时重装 |
 | 改了代码没反应 | 装的是快照：`npm run build && npm pack` 后重装 |
-| `scope=global` / `scope=template` 被拒绝 | `allowSharedWrites` 默认关闭；设为 `true` 才允许 agent 写共享状态 |
+| `scope=global` / `scope=template` 被拒绝 | `allowSharedSchedule` / `allowTemplateWrites` 默认关闭；把对应开关设为 `true` 才允许 agent 写共享状态 |
 
 ---
 
@@ -187,7 +192,7 @@ openclaw plugins inspect psyche-flow --runtime --json
 
 - 困倦感只做软引导（10 档语气），不截断、不阻止输出。
 - 白名单只能你改，模型无法通过工具自我提权。
-- 共享写入（`scope=global` / `scope=template`）需通过 `allowSharedWrites` 显式开启，默认关闭。
+- 共享写入（`scope=global` / `scope=template`）需通过 `allowSharedSchedule` / `allowTemplateWrites` 显式开启，默认关闭。
 
 ---
 
