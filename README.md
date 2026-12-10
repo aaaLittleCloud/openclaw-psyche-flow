@@ -7,8 +7,8 @@ per-turn emotion distribution, sleepiness, a classified schedule and cron random
 by the agent through model tools.
 
 > [!NOTE]
-> Version: 0.4.0. The full pipeline — emotion decay/blending, sleepiness drain, schedule drift and
-> cron random events — is unit-tested (121 tests).
+> Version: 0.4.1. The full pipeline — emotion decay/blending, sleepiness drain, schedule drift and
+> cron random events — is unit-tested (122 tests).
 
 ---
 
@@ -62,9 +62,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.4.0.tgz
+npm pack                       # → openclaw-psyche-flow-0.4.1.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.4.0.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.4.1.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
@@ -85,7 +85,7 @@ openclaw plugins uninstall psyche-flow --force
 Configure from the terminal:
 
 ```bash
-openclaw config set plugins.entries.psyche-flow.hooks.allowPromptInjection true
+openclaw config set plugins.entries.psyche-flow.hooks.allowPromptModification true
 openclaw config set plugins.entries.psyche-flow.hooks.allowConversationAccess true
 openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --json
 ```
@@ -99,18 +99,11 @@ Or open **Settings → Plugins → PsycheFlow**, or edit `openclaw.json` directl
       "psyche-flow": {
         "enabled": true,
         "hooks": {
-          "allowPromptInjection": true,    // allows the injected state block (before_prompt_build)
+          "allowPromptModification": true,    // allows the injected state block (before_prompt_build)
           "allowConversationAccess": true  // allows reading the conversation (agent_end emotion update)
         },
         "config": {
-          "whitelist": ["main"],       // which agent gets the inner state
-          "allSessions": false,        // true = all agents, ignore the whitelist
-          "allowSharedSchedule": false, // true = let agents write the global master schedule (scope=global)
-          "allowTemplateWrites": false, // true = let agents write the global template (scope=template)
-          "voiceOutput": false,        // true = prompt a per-turn voice-message probability (for agents with a TTS model)
-          "defaultAgentId": "main",
-          "timezone": "Asia/Shanghai",
-          "budgetChars": 1200          // hard character budget for the injected block (200–4000)
+          "whitelist": ["main"]   // which agent gets the inner state; every other field is optional (built-in defaults)
         }
       }
     }
@@ -121,6 +114,9 @@ Or open **Settings → Plugins → PsycheFlow**, or edit `openclaw.json` directl
 **`whitelist` is "who gets the inner state".** It is empty by default (fail-closed) — nothing
 happens until you add an agent. The two hooks are denied by default; you must opt in, otherwise
 injection and emotion updates won't run.
+
+All `config` fields are optional. Leave them unset and the plugin uses its built-in defaults —
+see section 6 for the fallback values.
 
 ---
 
@@ -142,14 +138,14 @@ The whitelist is the one thing the tools can never change.
 
 ## 6. Common settings
 
-| Field | Default | Meaning |
+| Field | Fallback (when unset) | Meaning |
 | --- | --- | --- |
 | `whitelist` | `[]` | agent ids that get the inner state (max 10) |
 | `allSessions` | `false` | `true` = all agents, ignore the whitelist |
 | `allowSharedSchedule` | `false` | `true` = let whitelisted agents write the global master schedule via `scope=global` |
 | `allowTemplateWrites` | `false` | `true` = let whitelisted agents write the global template via `scope=template` |
 | `allowSharedWrites` | `false` | deprecated: enabling it turns on both switches above |
-| `timezone` | `Asia/Shanghai` | timezone for schedule/event/time labels |
+| `timezone` | system timezone | timezone for schedule/event/time labels (optional; falls back to the system timezone) |
 | `budgetChars` | `1200` | hard character budget for the injected block |
 | `refreshMinutes` | `5` | time-label rounding granularity in minutes |
 | `emotions.updateEnabled` | `true` | background emotion auto-update on/off |
@@ -169,7 +165,7 @@ Per-agent overrides (`timezone`/`budgetChars`/`refreshMinutes`/`emotions`/`sleep
 ## 7. How to verify it works
 
 ```bash
-npm test                                  # 121 unit tests
+npm test                                  # 122 unit tests
 npm run build                             # type-check + emit dist/
 node scripts/register-smoke.mjs           # verify the registered hooks and tools
 openclaw plugins inspect psyche-flow --runtime --json
@@ -186,7 +182,7 @@ tool names.
 | --- | --- |
 | No injection, no tools | agent not whitelisted: add its id to `whitelist`, or set `allSessions: true` |
 | Gateway won't start, `Plugin entry is outside its captured source package` | you installed with `--link`; install the packed artifact instead |
-| Hooks not active | `allowPromptInjection` / `allowConversationAccess` not granted; set them to `true` |
+| Hooks not active | `allowPromptModification` / `allowConversationAccess` not granted; set them to `true` |
 | Settings panel is empty | stale install: `inspect` for `configSchema`, reinstall if needed |
 | Code changes have no effect | installed a snapshot: `npm run build && npm pack`, then reinstall |
 | `scope=global` / `scope=template` rejected | `allowSharedSchedule` / `allowTemplateWrites` are off by default; set the relevant one to `true` |

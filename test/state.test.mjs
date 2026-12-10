@@ -78,7 +78,14 @@ test('resolveAgentState：不修改入参 state（浅拷贝）', () => {
   const r = resolveAgentState(s, cfg);
   assert.notEqual(r, s);
   assert.equal(s.timezone, undefined, '入参 state 的 unset 字段不被写回');
-  assert.equal(r.timezone, 'Asia/Shanghai');
+  assert.equal(r.timezone, cfg.timezone, '未配置 timezone 时回退系统时区');
+});
+
+test('resolveConfig：未配置 timezone 时默认系统时区，显式配置优先', () => {
+  const sys = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  assert.equal(resolveConfig({}).timezone, sys);
+  assert.equal(resolveConfig({ timezone: 'Asia/Shanghai' }).timezone, 'Asia/Shanghai');
+  assert.equal(resolveConfig({ timezone: 'not-a-zone' }).timezone, sys, '非法时区回退系统时区');
 });
 
 test('sanitizeAgentState 往返：写入 unset 状态后读出仍 unset', () => {

@@ -68,8 +68,9 @@ let endOk = false;
 let toolOk = false;
 try {
   const result = await beforeBuild.handler({ prompt: "hi", messages: [] }, ctx);
+  // Must NOT return systemPrompt (it would replace the host's system prompt, dropping AGENTS.md etc.).
   injectOk = !!result
-    && typeof result.systemPrompt === "string"
+    && result.systemPrompt === undefined
     && typeof result.appendContext === "string"
     && result.appendContext.length > 0;
   console.log("inject appendContext preview:", JSON.stringify(result?.appendContext).slice(0, 140));

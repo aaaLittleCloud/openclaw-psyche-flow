@@ -21,6 +21,15 @@ function num(v: unknown, def: number, min: number, max: number): number {
   return clamp(n, min, max);
 }
 
+/** System timezone via Intl (falls back to 'UTC' when unavailable). */
+function systemTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
 /** §2 default config (deep-frozen; resolveConfig deep-clones before merging). */
 export const DEFAULTS = deepFreeze({
   allSessions: false,
@@ -29,7 +38,6 @@ export const DEFAULTS = deepFreeze({
   voiceOutput: false,
   whitelist: [] as string[],
   defaultAgentId: 'main',
-  timezone: 'Asia/Shanghai',
   budgetChars: 1200,
   refreshMinutes: 5,
   emotions: {
@@ -200,7 +208,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     defaultAgentId: typeof r.defaultAgentId === 'string' && r.defaultAgentId.trim() !== ''
       ? r.defaultAgentId.trim()
       : DEFAULTS.defaultAgentId,
-    timezone: isValidTimezone(r.timezone) ? String(r.timezone).trim() : DEFAULTS.timezone,
+    timezone: isValidTimezone(r.timezone) ? String(r.timezone).trim() : systemTimezone(),
     budgetChars: Math.round(num(r.budgetChars, DEFAULTS.budgetChars, 200, 4000)),
     refreshMinutes: Math.round(num(r.refreshMinutes, DEFAULTS.refreshMinutes, 1, 60)),
     emotions: sanitizeEmotionConfig({ ...emoRaw, categories: emoRaw.categories ?? DEFAULTS.emotions.categories }),

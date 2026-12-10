@@ -23,69 +23,59 @@
     "properties": {
       "allSessions": {
         "type": "boolean",
-        "default": false,
         "description": "Inject into every agent instead of only the whitelisted ones."
       },
       "allowSharedSchedule": {
         "type": "boolean",
-        "default": false,
         "description": "Administrator opt-in that lets whitelisted agents write the shared master schedule via psyche_schedule_set scope=global. When false, agents can only change their own agent's schedule."
       },
       "allowTemplateWrites": {
         "type": "boolean",
-        "default": false,
         "description": "Administrator opt-in that lets whitelisted agents write the global template (new-agent defaults) via psyche_config_set scope=template. When false, agents can only change their own agent's settings."
       },
       "allowSharedWrites": {
         "type": "boolean",
-        "default": false,
         "description": "Deprecated: enabling this turns on both allowSharedSchedule and allowTemplateWrites at once. Prefer the two granular switches above."
       },
       "voiceOutput": {
         "type": "boolean",
-        "default": false,
         "description": "When true, the injected prompt tells the agent a per-turn voice-message probability derived from its emotion distribution and sleepiness (more voice when very happy, sad, or tired). Set true for agents that have a TTS model configured. Per-agent override via psyche_config_set scope=agent only — it is an agent switch, not a template field."
       },
       "whitelist": {
         "type": "array",
         "items": { "type": "string" },
         "maxItems": 10,
-        "default": [],
         "description": "Agent ids that get the inner-state injection and tools. Managed by the user only."
       },
       "defaultAgentId": {
         "type": "string",
-        "default": "main",
         "description": "Fallback agent id used only for the background emotion-update inference when a turn carries no explicit agentId. It does not affect the injection whitelist or tool access."
       },
       "timezone": {
         "type": "string",
-        "default": "Asia/Shanghai",
-        "description": "IANA timezone used for schedule, cron and time labels."
+        "description": "IANA timezone used for schedule, cron and time labels. Defaults to the system timezone when unset."
       },
       "budgetChars": {
         "type": "integer",
         "minimum": 200,
         "maximum": 4000,
-        "default": 1200,
         "description": "Hard character budget for the injected state block."
       },
       "refreshMinutes": {
         "type": "integer",
         "minimum": 1,
         "maximum": 60,
-        "default": 5,
         "description": "Time-label rounding granularity in minutes."
       },
       "emotions": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "updateEnabled": { "type": "boolean", "default": true },
-          "blend": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.6, "description": "Blend ratio 0..1: how much a fresh emotion inference overrides the current distribution." },
-          "debounceMinutes": { "type": "number", "minimum": 0.05, "maximum": 1440, "default": 2 },
-          "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000, "default": 8000 },
-          "minConfidence": { "type": "number", "minimum": 0, "maximum": 100, "default": 50, "description": "Confidence threshold 0..100 (percent): below it the inference is ignored." },
+          "updateEnabled": { "type": "boolean" },
+          "blend": { "type": "number", "minimum": 0, "maximum": 1, "description": "Blend ratio 0..1: how much a fresh emotion inference overrides the current distribution." },
+          "debounceMinutes": { "type": "number", "minimum": 0.05, "maximum": 1440 },
+          "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000 },
+          "minConfidence": { "type": "number", "minimum": 0, "maximum": 100, "description": "Confidence threshold 0..100 (percent): below it the inference is ignored." },
           "categories": {
             "type": "array",
             "maxItems": 8,
@@ -113,18 +103,17 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.01, "description": "Sleepiness added per reply character (0..1; higher = sleepier)." },
-          "idlePerHour": { "type": "number", "minimum": 0, "maximum": 20, "default": 2, "description": "Sleepiness added per idle hour (0..20)." }
+          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness added per reply character (0..1; higher = sleepier)." },
+          "idlePerHour": { "type": "number", "minimum": 0, "maximum": 20, "description": "Sleepiness added per idle hour (0..20)." }
         }
       },
       "initialSleepiness": {
         "type": "integer",
         "minimum": 0,
         "maximum": 100,
-        "default": 0,
         "description": "新 agent 的初始困倦值（0=完全清醒）；psyche_state_reset 也还原到此值。"
       },
-      "randomEventsEnabled": { "type": "boolean", "default": true },
+      "randomEventsEnabled": { "type": "boolean" },
       "randomEvents": {
         "type": "array",
         "maxItems": 50,
@@ -172,7 +161,6 @@
       "scheduleItems": {
         "type": "array",
         "maxItems": 200,
-        "default": [],
         "items": {
           "type": "object",
           "additionalProperties": false,

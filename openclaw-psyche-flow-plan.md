@@ -31,7 +31,7 @@
 | J | `api.runtime.subagent.run({ sessionKey, message, promptMode?, deliver?, idempotencyKey? }) → { runId }`；`waitForRun({ runId, timeoutMs }) → { status }` | contracts:63633–63634；CloudGlide `write.ts:207,226` |
 | K | **插件持久化**：`api.runtime.state.openKeyedStoreV2({ namespace, maxEntries }) → { lookup(key), register(key,value), registerIfAbsent, entries, delete, clear, … }`（全 async；旧同步 API 2027-01 移除，禁用） | contracts:61158、6932–6997；CloudGlide `state.ts:295-303` |
 | L | **后台调度**：`api.registerService({ apiVersion:2, id, reload:{configPrefixes}, start(ctx), stop() })`；`ctx.scheduler.schedule({ id, atMs, run }) → { cancel }`；`ctx.scheduler.signal` | CloudGlide `index.ts:34-40`、`service.ts:11-14,104-108` |
-| M | **钩子权限开关**（本版本 schema）：`plugins.entries.<id>.hooks.{ allowPromptInjection, allowConversationAccess, timeoutMs, timeouts }` | `types-vY8w_9P4.d.ts:7847-7852` |
+| M | **钩子权限开关**（本版本 schema）：`plugins.entries.<id>.hooks.{ allowPromptModification, allowConversationAccess, timeoutMs, timeouts }` | `types-vY8w_9P4.d.ts:7847-7852` |
 | N | agent 名单解析：`agents.entries` 的键 → 否则 `agents.list[].id` → 否则隐式 `"main"`；id 校验 `/^[a-z0-9][a-z0-9_-]{0,63}$/i` | CloudGlide `agents.ts:10-47` |
 | O | subagent 会话键格式：`agent:<agentId>:subagent:<name>` | CloudGlide `config.ts:100-107` |
 | P | Gateway RPC（供 Control UI）：`api.registerGatewayMethod(method, handler, opts)` | contracts:59663 |
@@ -224,7 +224,7 @@ node scripts/cli-run.mjs plugins inspect psyche-flow --runtime --json   # 期望
   "plugins": { "entries": {
     "psyche-flow": {
       "enabled": true,
-      "hooks": { "allowConversationAccess": true, "allowPromptInjection": true },
+      "hooks": { "allowConversationAccess": true, "allowPromptModification": true },
       "config": { "whitelist": ["main"], "defaultAgentId": "main" }
     }
   } }

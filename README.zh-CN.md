@@ -7,7 +7,7 @@ PsycheFlow 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：给你的 age
 自主维护。
 
 > [!NOTE]
-> 当前版本：0.4.0。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（121 个）。
+> 当前版本：0.4.1。情绪衰减/混合、困倦消耗、日程漂移与 cron 随机事件全链路已单测覆盖（122 个）。
 
 ---
 
@@ -61,9 +61,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # 看到 loaded 即成�
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.4.0.tgz
+npm pack                       # → openclaw-psyche-flow-0.4.1.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.4.0.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.4.1.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
@@ -83,7 +83,7 @@ openclaw plugins uninstall psyche-flow --force
 用终端命令配置：
 
 ```bash
-openclaw config set plugins.entries.psyche-flow.hooks.allowPromptInjection true
+openclaw config set plugins.entries.psyche-flow.hooks.allowPromptModification true
 openclaw config set plugins.entries.psyche-flow.hooks.allowConversationAccess true
 openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --json
 ```
@@ -97,18 +97,11 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
       "psyche-flow": {
         "enabled": true,
         "hooks": {
-          "allowPromptInjection": true,    // 允许向提示词注入状态块（before_prompt_build）
+          "allowPromptModification": true,    // 允许向提示词注入状态块（before_prompt_build）
           "allowConversationAccess": true  // 允许读取对话内容（agent_end 情绪更新）
         },
         "config": {
-          "whitelist": ["main"],       // 想让哪个 agent 拥有内在状态
-          "allSessions": false,        // true 则对所有 agent 生效，忽略白名单
-          "allowSharedSchedule": false, // true 则允许 agent 通过工具写全局主日程（scope=global）
-          "allowTemplateWrites": false, // true 则允许 agent 通过工具写全局模板（scope=template）
-          "voiceOutput": false,        // true 则按心情/困倦感在提示词里给出本轮发语音概率（给配了 TTS 的 agent 用）
-          "defaultAgentId": "main",
-          "timezone": "Asia/Shanghai",
-          "budgetChars": 1200          // 注入块硬字符预算 200–4000
+          "whitelist": ["main"]   // 想让哪个 agent 拥有内在状态；其余字段都可省略（使用内置默认）
         }
       }
     }
@@ -118,6 +111,8 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 
 **`whitelist` 就是"给谁注入内在状态"。** 默认是空的（fail-closed），没加白名单之前什么都不发生。
 两个钩子 OpenClaw 默认不授权，必须显式打开，否则注入和情绪更新都不会生效。
+
+所有 `config` 字段都可省略：不写则使用插件内置默认值，见下文第六节的兜底值列表。
 
 ---
 
@@ -138,14 +133,14 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 
 ## 六、常用配置项
 
-| 字段 | 默认 | 说明 |
+| 字段 | 兜底值（未设置时） | 说明 |
 | --- | --- | --- |
 | `whitelist` | `[]` | 生效的 agent id（最多 10 个） |
 | `allSessions` | `false` | `true` 则对所有 agent 生效，忽略白名单 |
 | `allowSharedSchedule` | `false` | `true` 则允许白名单 agent 通过 `scope=global` 写全局主日程 |
 | `allowTemplateWrites` | `false` | `true` 则允许白名单 agent 通过 `scope=template` 写全局模板 |
 | `allowSharedWrites` | `false` | 已废弃：开启它等于同时打开上面两个开关 |
-| `timezone` | `Asia/Shanghai` | 日程/事件/时间标签所用时区 |
+| `timezone` | 系统时区 | 日程/事件/时间标签所用时区（可选；不填回退系统时区） |
 | `budgetChars` | `1200` | 注入状态块的硬字符预算 |
 | `refreshMinutes` | `5` | 时间标签取整粒度（分钟） |
 | `emotions.updateEnabled` | `true` | 后台情绪自动更新开关 |
@@ -165,7 +160,7 @@ agent 级覆盖（`timezone`/`budgetChars`/`refreshMinutes`/`emotions`/`sleepine
 ## 七、怎么确认它在工作
 
 ```bash
-npm test                                  # 121 个单元测试
+npm test                                  # 122 个单元测试
 npm run build                             # 类型检查 + 生成 dist/
 node scripts/register-smoke.mjs           # 校验注册的钩子与工具
 openclaw plugins inspect psyche-flow --runtime --json
@@ -181,7 +176,7 @@ openclaw plugins inspect psyche-flow --runtime --json
 | --- | --- |
 | 没有任何注入、没有工具 | agent 不在白名单：把它的 id 加进 `whitelist`，或设 `allSessions: true` |
 | Gateway 起不来，报 `Plugin entry is outside its captured source package` | 你是用 `--link` 装的，改用打包产物安装 |
-| 钩子不生效 | `allowPromptInjection` / `allowConversationAccess` 没授权，设为 `true` |
+| 钩子不生效 | `allowPromptModification` / `allowConversationAccess` 没授权，设为 `true` |
 | 设置面板空白 | 装的是旧包：`inspect` 确认 `configSchema` 存在，必要时重装 |
 | 改了代码没反应 | 装的是快照：`npm run build && npm pack` 后重装 |
 | `scope=global` / `scope=template` 被拒绝 | `allowSharedSchedule` / `allowTemplateWrites` 默认关闭；把对应开关设为 `true` 才允许 agent 写共享状态 |
