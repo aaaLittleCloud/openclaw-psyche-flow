@@ -109,16 +109,3 @@ export function drainForReply(state: SleepinessStateLike, cfg: unknown, textLeng
   const v = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : 0;
   return clamp(v + len * c.drainPerReplyChar, 0, 100);
 }
-
-/**
- * Sleepiness label (buckets unchanged):
- * 0-19 refreshed / 20-39 awake / 40-59 a little sleepy / 60-79 sleepy / 80-100 exhausted.
- */
-export function sleepinessLabel(v: unknown): string {
-  const s = Number.isFinite(v as number) ? clamp(Number(v), 0, 100) : 0;
-  if (s < 20) return '精神饱满';
-  if (s < 40) return '清醒';
-  if (s < 60) return '有点困';
-  if (s < 80) return '困倦';
-  return '困得不行';
-}

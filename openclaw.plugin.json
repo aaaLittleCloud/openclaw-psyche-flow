@@ -27,15 +27,11 @@
       },
       "allowSharedSchedule": {
         "type": "boolean",
-        "description": "Administrator opt-in that lets whitelisted agents write the shared master schedule via psyche_schedule_set scope=global. When false, agents can only change their own agent's schedule."
+        "description": "Lets whitelisted agents write the shared master schedule via psyche_schedule_set scope=global. Defaults to true because the user edits the schedule through the model; set false to restrict agents to their own schedule only."
       },
       "allowTemplateWrites": {
         "type": "boolean",
         "description": "Administrator opt-in that lets whitelisted agents write the global template (new-agent defaults) via psyche_config_set scope=template. When false, agents can only change their own agent's settings."
-      },
-      "allowSharedWrites": {
-        "type": "boolean",
-        "description": "Deprecated: enabling this turns on both allowSharedSchedule and allowTemplateWrites at once. Prefer the two granular switches above."
       },
       "voiceOutput": {
         "type": "boolean",
@@ -76,6 +72,7 @@
           "debounceMinutes": { "type": "number", "minimum": 0.05, "maximum": 1440 },
           "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000 },
           "minConfidence": { "type": "number", "minimum": 0, "maximum": 100, "description": "Confidence threshold 0..100 (percent): below it the inference is ignored." },
+          "minTurns": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Minimum buffered turns before an early emotion update fires; the update otherwise waits out the debounce window (debounceMinutes)." },
           "categories": {
             "type": "array",
             "maxItems": 8,
@@ -174,7 +171,7 @@
             "type": { "type": "string", "enum": ["normal", "sleep", "rest", "work", "sport", "social", "leisure"] },
             "note": { "type": "string" }
           },
-          "required": ["title", "start", "end"]
+          "required": ["title", "start", "end", "type"]
         }
       }
     }

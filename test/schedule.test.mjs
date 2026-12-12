@@ -44,7 +44,7 @@ test('validateEntry：标题/备注/类型/partial 语义', () => {
   assert.equal(validateEntry({ title: 'y'.repeat(101), weekday: 2, start: '09:00', end: '10:00' }).ok, false);
   assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '10:00', note: 'n'.repeat(201) }).ok, false);
   assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '10:00', type: 'bad' }).ok, false);
-  const v = validateEntry({ title: '  晚饭 ', weekday: 2, start: '18:30', end: '19:00' });
+  const v = validateEntry({ title: '  晚饭 ', weekday: 2, start: '18:30', end: '19:00', type: 'normal' });
   assert.equal(v.ok, true);
   assert.equal(v.entry.type, 'normal');
   assert.equal(v.entry.note, '');
@@ -58,6 +58,14 @@ test('validateEntry：标题/备注/类型/partial 语义', () => {
   assert.equal(validateEntry([1]).ok, false);
 });
 
+test('validateEntry：add 缺 type 报错（type 决定困倦速率）', () => {
+  const missing = validateEntry({ title: '晚饭', weekday: 2, start: '18:30', end: '19:00' });
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /缺少 type/);
+  // update（partial）缺 type 允许：保留原值，由合并后的 full validate 补齐。
+  assert.equal(validateEntry({ id: 'x' }, true).ok, true);
+});
+
 test('sanitizeScheduleItems：非法丢弃、合法保留、≤200 截断', () => {
   const mixed = [sleepItem(), { title: '坏' }, null, 5, { ...dinnerItem(), id: 'd2' }];
   const out = sanitizeScheduleItems(mixed);
@@ -69,7 +77,7 @@ test('sanitizeScheduleItems：非法丢弃、合法保留、≤200 截断', () =
 });
 
 test('applySchedule：add 生成 uuid / update 合并 / remove 删除', () => {
-  const r1 = applySchedule([], 'add', [{ title: '晚饭', weekday: 2, start: '18:30', end: '19:00' }]);
+  const r1 = applySchedule([], 'add', [{ title: '晚饭', weekday: 2, start: '18:30', end: '19:00', type: 'normal' }]);
   assert.equal(r1.changed, 1);
   assert.deepEqual(r1.errors, []);
   assert.match(r1.items[0].id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
@@ -92,7 +100,7 @@ test('applySchedule：add 生成 uuid / update 合并 / remove 删除', () => {
 });
 
 test('applySchedule：逐条处理不中断、错误进 errors、未知操作报错', () => {
-  const r = applySchedule([], 'add', [{ title: 'a', weekday: 2, start: '09:00', end: '10:00' }, { title: '' }, { title: 'b', weekday: 3, start: '09:00', end: '10:00' }]);
+  const r = applySchedule([], 'add', [{ title: 'a', weekday: 2, start: '09:00', end: '10:00', type: 'normal' }, { title: '' }, { title: 'b', weekday: 3, start: '09:00', end: '10:00', type: 'normal' }]);
   assert.equal(r.changed, 2);
   assert.equal(r.errors.length, 1);
   assert.equal(r.items.length, 2);
@@ -202,7 +210,7 @@ const localDateStr = (plusDays) => {
 };
 
 test('validateEntry：date 范围——昨天拒绝、今天与今天+365 通过、今天+366 拒绝', () => {
-  const entry = (date) => ({ title: 'x', date, start: '09:00', end: '10:00' });
+  const entry = (date) => ({ title: 'x', date, start: '09:00', end: '10:00', type: 'normal' });
   const yesterday = validateEntry(entry(localDateStr(-1)), false, { now: localNoon });
   assert.equal(yesterday.ok, false);
   assert.match(yesterday.error, /日期必须在今天到未来一年内/);
@@ -214,12 +222,12 @@ test('validateEntry：date 范围——昨天拒绝、今天与今天+365 通过
 });
 
 test('validateEntry：opts.now 缺省向后兼容、weekday 不受范围限制、partial 语义不变', () => {
-  assert.equal(validateEntry({ title: 'x', date: '1999-01-01', start: '09:00', end: '10:00' }).ok, true);
-  assert.equal(validateEntry({ title: 'x', weekday: 3, start: '09:00', end: '10:00' }, false, { now: localNoon }).ok, true);
+  assert.equal(validateEntry({ title: 'x', date: '1999-01-01', start: '09:00', end: '10:00', type: 'normal' }).ok, true);
+  assert.equal(validateEntry({ title: 'x', weekday: 3, start: '09:00', end: '10:00', type: 'normal' }, false, { now: localNoon }).ok, true);
   assert.equal(validateEntry({ id: 'a', date: '1999-01-01' }, true, { now: localNoon }).ok, false);
   assert.equal(validateEntry({ id: 'a', title: 'y' }, true, { now: localNoon }).ok, true);
-  assert.equal(validateEntry({ title: 'x', date: localDateStr(0), start: '09:00', end: '10:00' }, false, null).ok, true);
-  assert.equal(validateEntry({ title: 'x', date: localDateStr(0), start: '09:00', end: '10:00' }, false, { now: NaN }).ok, true);
+  assert.equal(validateEntry({ title: 'x', date: localDateStr(0), start: '09:00', end: '10:00', type: 'normal' }, false, null).ok, true);
+  assert.equal(validateEntry({ title: 'x', date: localDateStr(0), start: '09:00', end: '10:00', type: 'normal' }, false, { now: NaN }).ok, true);
 });
 
 test('todayItems：date 仅当天、weekday 按星期、不混入其他 weekday、按 start 排序', () => {

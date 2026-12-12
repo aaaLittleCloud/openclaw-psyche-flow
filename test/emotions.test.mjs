@@ -91,6 +91,16 @@ test('sanitizeEmotionConfig：minConfidence 0..100 默认 50', () => {
   assert.equal(sanitizeEmotionConfig({ minConfidence: 'x' }).minConfidence, 50);
 });
 
+test('sanitizeEmotionConfig：minTurns 1..50 默认 3', () => {
+  assert.equal(sanitizeEmotionConfig(null).minTurns, 3);
+  assert.equal(sanitizeEmotionConfig({ minTurns: 1 }).minTurns, 1);
+  assert.equal(sanitizeEmotionConfig({ minTurns: 50 }).minTurns, 50);
+  assert.equal(sanitizeEmotionConfig({ minTurns: 0 }).minTurns, 1);
+  assert.equal(sanitizeEmotionConfig({ minTurns: 100 }).minTurns, 50);
+  assert.equal(sanitizeEmotionConfig({ minTurns: 'x' }).minTurns, 3);
+  assert.equal(sanitizeEmotionConfig({ minTurns: 2.6 }).minTurns, 3);
+});
+
 test('parseConfidence：0..100 clamp、非法回 0', () => {
   assert.equal(parseConfidence(0), 0);
   assert.equal(parseConfidence(50), 50);
@@ -171,6 +181,17 @@ test('topEmotions：降序、整数百分比、n 限制', () => {
   assert.equal(topEmotions(DEFAULT_EMOTIONS(), 1).length, 1);
   assert.equal(topEmotions(DEFAULT_EMOTIONS(), 8).length, 8);
   assert.deepEqual(topEmotions(null), top);
+});
+
+test('topEmotions：自定义 name 覆盖显示名，id 仍是英文 id', () => {
+  const top = topEmotions(DEFAULT_EMOTIONS(), 2, { calm: '平静·自定义', joy: '开心' });
+  assert.deepEqual(top, [
+    { id: 'calm', name: '平静·自定义', percent: 80 },
+    { id: 'joy', name: '开心', percent: 6 },
+  ]);
+  // 未覆盖的 id 回退默认名
+  const partial = topEmotions(DEFAULT_EMOTIONS(), 1, {});
+  assert.deepEqual(partial, [{ id: 'calm', name: '平静', percent: 80 }]);
 });
 
 test('blendToward：rate 0/1/0.5 数值、rate 钳制、target 缺键保持、输出归一', () => {

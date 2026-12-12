@@ -10,6 +10,7 @@
  */
 import { clamp } from './utils.js';
 import { normalizeEmotions, EMOTION_IDS, type EmotionMap, type EmotionId } from './emotions.js';
+import { VOICE_INSTRUCTIONS } from './prompts.js';
 
 /** 8-emotion weights (linear terms; calm weight 0.5 as the base voice tendency). */
 const EMOTION_WEIGHTS: Record<EmotionId, number> = {
@@ -49,9 +50,6 @@ export function voiceProbability(emotions: unknown, sleepiness: unknown): number
  */
 export function voiceInstruction(percent: unknown): string {
   const p = Math.round(clamp(Number(percent), 0, 100));
-  if (p >= 80) return `你发送语音消息的概率约为 ${p}%，你几乎总是发语音。`;
-  if (p >= 60) return `你发送语音消息的概率约为 ${p}%，你经常发语音。`;
-  if (p >= 40) return `你发送语音消息的概率约为 ${p}%，你有时会发语音。`;
-  if (p >= 20) return `你发送语音消息的概率约为 ${p}%，你偶尔发语音。`;
-  return `你发送语音消息的概率约为 ${p}%，你通常用文字回复。`;
+  const idx = p >= 80 ? 0 : p >= 60 ? 1 : p >= 40 ? 2 : p >= 20 ? 3 : 4;
+  return VOICE_INSTRUCTIONS[idx].replaceAll('{p}', String(p));
 }

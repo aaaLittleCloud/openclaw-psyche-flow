@@ -6,12 +6,11 @@
  * effect applies only on a hit whose cooldown has expired. Effect = emotionDeltas (emotion
  * distribution increments) + sleepinessDelta (sleepiness increment, positive = sleepier);
  * events sharing a non-empty exclusiveGroup have at most one firing per minute (first hit in the
- * group stops it); forceRoll ignores cron/probability/per-minute gate/cooldown and applies directly.
- * All functions return a new state and never mutate the input.
+ * group stops it). All functions return a new state and never mutate the input.
  */
 import crypto from 'node:crypto';
 import { clamp, sanitizeInlineText } from './utils.js';
-import { timeInZone, isValidTimezone } from './schedule.js';
+import { timeInZone } from './schedule.js';
 import { applyEmotionDeltas, EMOTION_IDS } from './emotions.js';
 import type { RandomEvent, RandomEventsConfigLike, AgentState, ActiveEffect } from './types.js';
 
@@ -350,100 +349,6 @@ export function activeEvents(state: AgentState, now: unknown): Array<{ eventId: 
       text: e.text ?? '',
       endsAt: e.endsAt,
     }));
-}
-
-/**
- * Immediate roll (panel "roll once now"): ignores cron/probability/per-minute gate/cooldown/exclusiveGroup
- * group gate, applies once directly to the specified event (eventId absent → all); writes eventLastHit
- * (cooldown marker) but not eventLastMinute (per-minute gate marker); returns a shallow copy of the
- * original state when eventId matches no event.
- */
-export function forceRoll(state: AgentState, config: RandomEventsConfigLike, eventId: unknown, now: unknown): AgentState {
-  const cfg = (config && typeof config === 'object' && !Array.isArray(config)) ? config as Record<string, unknown> : {};
-  const st = cloneState(state);
-  const to = Number.isFinite(now as number) ? Number(now) : Date.now();
-  const events = sanitizeEvents(cfg.randomEvents);
-  const target = eventId === undefined || eventId === null ? null : String(eventId).trim();
-  for (const ev of events) {
-    if (target !== null && ev.id !== target) continue;
-    applyEvent(st, ev, to);
-  }
-  return st;
-}
-
-export interface EventPreviewRow {
-  id: string;
-  name: string;
-  nextAt: number | null;
-  probability: number;
-  blockedUntil: number | null;
-  exclusiveGroup: string;
-}
-
-/**
- * Preview each event's next cron trigger within the next 24 hours (panel "foreseeability").
- * events = the array after sanitizeEvents (defensively re-sanitized); state.eventLastHit drives the
- * cooldown check. In cooldown (now − eventLastHit[id] < cooldownDays days): blockedUntil = hit +
- * cooldownDays·86400e3, and nextAt is the next match after cooldown ends (no match within 24h →
- * nextAt=null, blockedUntil kept). Single pass: outer loop over the next 1440 minutes (one
- * Intl.DateTimeFormat.formatToParts call per minute), inner loop compares all events; output sorted
- * by nextAt ascending (null last), at most 20 rows.
- */
-export function previewEvents(events: unknown, state: AgentState, now: unknown, timezone: unknown): EventPreviewRow[] {
-  const list = sanitizeEvents(events);
-  const lastHitMap = (state.eventLastHit && typeof state.eventLastHit === 'object') ? state.eventLastHit : {};
-  const to = Number.isFinite(now as number) ? Number(now) : Date.now();
-  const minuteBase = Math.floor(to / 60000) * 60000;
-  const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone: isValidTimezone(timezone) ? String(timezone) : undefined,
-    weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
-  const weekdayMap: Record<string, number> = { Sun: 7, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-  const entries = list.map((ev) => {
-    const parsed = parseCron(ev.cron);
-    let blockedUntil: number | null = null;
-    const lastHit = Number(lastHitMap[ev.id]);
-    if (parsed && Number.isFinite(lastHit) && (to - lastHit) < ev.cooldownDays * 86400e3) {
-      blockedUntil = lastHit + ev.cooldownDays * 86400e3;
-    }
-    return { ev, parsed, blockedUntil, nextAt: null as number | null };
-  });
-  const pending = new Set(entries.map((_, i) => i).filter((i) => entries[i].parsed));
-  // Single pass: 1440 minutes, one formatToParts per minute.
-  for (let m = 1; m <= 1440 && pending.size > 0; m += 1) {
-    const ts = minuteBase + m * 60000;
-    const parts = dtf.formatToParts(new Date(ts));
-    const get = (type: Intl.DateTimeFormatPartTypes): string => {
-      const p = parts.find((x) => x.type === type);
-      return p ? p.value : '';
-    };
-    const vals = [
-      Number(get('minute')),
-      Number(get('hour')),
-      weekdayMap[get('weekday')] ?? 1,
-      Number(get('day')),
-      Number(get('month')),
-    ];
-    for (const idx of [...pending]) {
-      const entry = entries[idx];
-      if (entry.blockedUntil !== null && ts < entry.blockedUntil) continue;
-      if (entry.parsed!.every((allowed, i) => allowed.includes(vals[i]))) {
-        entry.nextAt = ts;
-        pending.delete(idx);
-      }
-    }
-  }
-  const rows: EventPreviewRow[] = entries.map((entry) => ({
-    id: entry.ev.id,
-    name: entry.ev.name,
-    nextAt: entry.nextAt,
-    probability: entry.ev.probability,
-    blockedUntil: entry.blockedUntil,
-    exclusiveGroup: entry.ev.exclusiveGroup,
-  }));
-  rows.sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity));
-  return rows.slice(0, 20);
 }
 
 /** Exports for tests (same-name semantics as DSH). */

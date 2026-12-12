@@ -185,12 +185,12 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   const scheduleSet: AnyTool = {
     name: 'psyche_schedule_set',
     description:
-      '添加、修改或删除日程（作息表）。默认（scope=agent）只改当前 agent 的专属日程；scope=global 会修改所有 agent 共享的全局主日程，且仅当管理员在 openclaw.json 开启 allowSharedSchedule 后才允许使用。date 支持今天起未来一年内的任意日期，可一次批量添加多条；weekday 1-7 表示每周循环。type 七类：normal 其他 / sleep 睡眠 / rest 休息 / work 工作 / sport 运动 / social 社交 / leisure 娱乐——睡眠与休息降低困倦感，工作/运动/社交/娱乐增加困倦感，各类别还会让情绪向对应状态缓慢漂移。',
+      '添加、修改或删除日程（作息表）。默认（scope=agent）只改当前 agent 的专属日程；scope=global 会修改所有 agent 共享的全局主日程（默认允许，管理员可设 allowSharedSchedule=false 关闭）。date 支持今天起未来一年内的任意日期，可一次批量添加多条；weekday 1-7 表示每周循环。新增日程必须提供 type（七类）：normal 其他 / sleep 睡眠 / rest 休息 / work 工作 / sport 运动 / social 社交 / leisure 娱乐——睡眠与休息降低困倦感，工作/运动/社交/娱乐增加困倦感，各类别还会让情绪向对应状态缓慢漂移。',
     parameters: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['add', 'update', 'remove'], description: '操作类型' },
-        scope: { type: 'string', enum: ['agent', 'global'], description: 'agent=当前 agent 专属（默认）；global=所有 agent 共享主日程，需管理员开启 allowSharedSchedule' },
+        scope: { type: 'string', enum: ['agent', 'global'], description: 'agent=当前 agent 专属（默认）；global=所有 agent 共享主日程（默认允许，可设 allowSharedSchedule=false 关闭）' },
         entries: {
           type: 'array',
           items: {
@@ -202,10 +202,10 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
               date: { type: 'string', description: '日期 YYYY-MM-DD，与 weekday 二选一' },
               start: { type: 'string', description: '开始时间 HH:mm' },
               end: { type: 'string', description: '结束时间 HH:mm' },
-              type: { type: 'string', enum: ['normal', 'sleep', 'rest', 'work', 'sport', 'social', 'leisure'], description: '日程类型' },
+              type: { type: 'string', enum: ['normal', 'sleep', 'rest', 'work', 'sport', 'social', 'leisure'], description: '日程类型（必填，决定困倦速率）' },
               note: { type: 'string', description: '备注，可选' },
             },
-            required: ['title', 'start', 'end'],
+            required: ['title', 'start', 'end', 'type'],
           },
         },
       },
@@ -473,7 +473,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_set */
   const configSet: AnyTool = {
     name: 'psyche_config_set',
-    description: '修改自己的心理状态设置。默认（scope=agent）只改当前 agent 自己的设置；scope=template 才写入全局模板（作为新 agent 默认值），且仅当管理员在 openclaw.json 开启 allowTemplateWrites 后才允许。可修改：timezone 时区、budgetChars 注入预算、refreshMinutes 时间粒度、randomEventsEnabled 随机事件开关、randomEvents 随机事件列表、emotions 情绪自动更新（updateEnabled/blend/debounceMinutes/timeoutMs/minConfidence/categories——categories 的 baseline 同时决定新 agent 初始情绪分布）、sleepinessCfg 困倦速率（drainPerReplyChar/idlePerHour）、sleepiness 当前困倦（仅 scope=agent，立即把当前困倦设为 0..100 的某个值）、initialSleepiness 初始困倦（仅 scope=template，作为新 agent 初始困倦）、scheduleTypes 日程类型速率（按 id 配置 sleepinessPerHour 与 emotionBias，增量合并）、voiceOutput 语音输出开关（仅 scope=agent，开启后按心情/困倦感提示本 agent 发语音的概率，供配了 TTS 模型的 agent 使用）。agent 白名单只能由用户在 openclaw.json 管理，本工具不能修改。',
+    description: '修改自己的心理状态设置。默认（scope=agent）只改当前 agent 自己的设置；scope=template 才写入全局模板（作为新 agent 默认值），且仅当管理员在 openclaw.json 开启 allowTemplateWrites 后才允许。可修改：timezone 时区、budgetChars 注入预算、refreshMinutes 时间粒度、randomEventsEnabled 随机事件开关、randomEvents 随机事件列表、emotions 情绪自动更新（updateEnabled/blend/debounceMinutes/timeoutMs/minConfidence/minTurns/categories——minTurns 为对话累积触发轮数阈值，categories 的 baseline 同时决定新 agent 初始情绪分布）、sleepinessCfg 困倦速率（drainPerReplyChar/idlePerHour）、sleepiness 当前困倦（仅 scope=agent，立即把当前困倦设为 0..100 的某个值）、initialSleepiness 初始困倦（仅 scope=template，作为新 agent 初始困倦）、scheduleTypes 日程类型速率（按 id 配置 sleepinessPerHour 与 emotionBias，增量合并）、voiceOutput 语音输出开关（仅 scope=agent，开启后按心情/困倦感提示本 agent 发语音的概率，供配了 TTS 模型的 agent 使用）。agent 白名单只能由用户在 openclaw.json 管理，本工具不能修改。',
     parameters: {
       type: 'object',
       properties: {
@@ -554,22 +554,24 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
             debounceMinutes: next.emotions.debounceMinutes,
             timeoutMs: next.emotions.timeoutMs,
             minConfidence: next.emotions.minConfidence,
+            minTurns: next.emotions.minTurns,
           };
           st.emotionCategories = next.emotions.categories.map((c) => ({ ...c }));
           changed.push('emotions');
         }
         if ('sleepinessCfg' in filtered) { st.sleepinessCfg = next.sleepinessCfg; changed.push('sleepinessCfg'); }
-        // sleepiness=set current sleepiness now (agent semantics); initialSleepiness is kept here as a compatibility alias (legacy behavior).
-        const sleepPatch = 'sleepiness' in filtered ? filtered.sleepiness : ('initialSleepiness' in filtered ? filtered.initialSleepiness : undefined);
-        if (sleepPatch !== undefined) {
-          const v = Number(sleepPatch);
+        // sleepiness=set current sleepiness now (agent semantics). initialSleepiness is template-only (the
+        // new-agent initial value) — there is no agent-scope alias that treats it as current sleepiness.
+        if ('sleepiness' in filtered) {
+          const v = Number(filtered.sleepiness);
           if (Number.isFinite(v)) { st.sleepiness = clamp(v, 0, 100); st.sleepinessAt = Date.now(); changed.push('sleepiness'); }
         }
+        const templateOnlyNote = 'initialSleepiness' in filtered ? 'initialSleepiness 仅 scope=template 有效，已忽略' : '';
         if ('scheduleTypes' in filtered) { st.scheduleTypes = mergeScheduleTypes(resolveAgentState(st, cfg).scheduleTypes, filtered.scheduleTypes); changed.push('scheduleTypes'); }
         if ('voiceOutput' in filtered) { st.voiceOutput = next.voiceOutput; changed.push('voiceOutput'); }
         st.updatedAt = Date.now();
         await store.set(agent.agentId, st);
-        return ok(`已更新本 agent 配置：${changed.join('、')}${ignored.length > 0 ? `；已忽略未知键：${ignored.join('、')}` : ''}`);
+        return ok(`已更新本 agent 配置：${changed.join('、')}${ignored.length > 0 ? `；已忽略未知键：${ignored.join('、')}` : ''}${templateOnlyNote !== '' ? `；${templateOnlyNote}` : ''}`);
       } catch (error) {
         return fail(`配置无效：${(error as Error)?.message ?? String(error)}`);
       }
@@ -589,7 +591,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         const st = resolveAgentState(agent.state, cfg);
         const lines = [
           `时区：${st.timezone}；注入预算 ${st.budgetChars} 字；时间粒度 ${st.refreshMinutes} 分钟`,
-          `情绪自动更新：${st.emotionUpdate.updateEnabled ? '开启' : '关闭'}，混合比 ${Math.round(st.emotionUpdate.blend * 100)}%，置信度门槛 ${Math.round(st.emotionUpdate.minConfidence)}%`,
+          `情绪自动更新：${st.emotionUpdate.updateEnabled ? '开启' : '关闭'}，混合比 ${Math.round(st.emotionUpdate.blend * 100)}%，置信度门槛 ${Math.round(st.emotionUpdate.minConfidence)}%，防抖 ${st.emotionUpdate.debounceMinutes} 分钟，累积触发 ≥${st.emotionUpdate.minTurns} 轮，推理超时 ${Math.round(st.emotionUpdate.timeoutMs / 1000)}s`,
           `困倦感：回复每字 +${st.sleepinessCfg.drainPerReplyChar}、空闲每小时 +${st.sleepinessCfg.idlePerHour}`,
           `日程速率（正向=更困、负向=恢复）：${st.scheduleTypes.map((t) => `${t.name} ${t.sleepinessPerHour >= 0 ? '+' : ''}${t.sleepinessPerHour}`).join('、')}`,
           `随机事件：${st.randomEventsEnabled ? '开启' : '关闭'}，共 ${st.randomEvents.length} 个`,

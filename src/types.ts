@@ -36,12 +36,18 @@ export interface MoodHistoryEntry {
   reason: string;
 }
 
+/** A single buffered exchange awaiting the next emotion update (agent_end appends; emotion update drains). */
+export interface PendingExchange {
+  at: number;
+  text: string;
+}
+
 /**
  * Agent-level state (persisted shape, after shape-checking).
  *
  * Runtime fields (version/agentId/updatedAt/sleepiness/sleepinessAt/emotions/
- * lastMoodUpdate/moodHistory/activeEffects/eventLastHit/eventLastMinute/scheduleItems/
- * injectionEnabled) always exist;
+ * lastMoodUpdate/moodHistory/activeEffects/eventLastHit/eventLastMinute/scheduleItems)
+ * always exist;
  * "config-override" fields (sleepinessCfg/timezone/budgetChars/refreshMinutes/emotionUpdate/
  * emotionCategories/scheduleTypes/randomEvents/randomEventsEnabled/voiceOutput) default to
  * not persisted (unset), and only exist after an agent explicitly overrides them via
@@ -62,6 +68,7 @@ export interface AgentState {
   emotionCategories?: EmotionCategory[];
   lastMoodUpdate: { at: number; reason: string };
   moodHistory: MoodHistoryEntry[];
+  pendingExchange: PendingExchange[];
   activeEffects: ActiveEffect[];
   eventLastHit: Record<string, number>;
   eventLastMinute: Record<string, number>;
@@ -70,7 +77,6 @@ export interface AgentState {
   randomEvents?: RandomEvent[];
   randomEventsEnabled?: boolean;
   voiceOutput?: boolean;
-  injectionEnabled: boolean;
 }
 
 /** Random-event config shape consumed by rollDailyEvents (switch + list). */

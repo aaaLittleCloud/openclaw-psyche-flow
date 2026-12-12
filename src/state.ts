@@ -21,7 +21,7 @@ import { sanitizeSleepinessCfg, type SleepinessCfg, type ScheduleTypeDef } from 
 import { sanitizeScheduleItems, isValidTimezone } from './schedule.js';
 import { sanitizeEvents } from './events.js';
 import { sanitizeScheduleTypes, type ResolvedConfig } from './config.js';
-import type { AgentState, RandomEvent, ActiveEffect, MoodHistoryEntry } from './types.js';
+import type { AgentState, RandomEvent, ActiveEffect, MoodHistoryEntry, PendingExchange } from './types.js';
 import type { EmotionMap } from './emotions.js';
 
 /** Agent-state file version (always 1). */
@@ -37,6 +37,7 @@ const DEFAULT_EMOTION_UPDATE: EmotionUpdateCfg = {
   debounceMinutes: 2,
   timeoutMs: 8000,
   minConfidence: 50,
+  minTurns: 3,
 };
 
 /**
@@ -58,11 +59,11 @@ export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | nu
     emotions: baselineEmotions(cfg ? cfg.emotions.categories : null),
     lastMoodUpdate: { at: 0, reason: '' },
     moodHistory: [],
+    pendingExchange: [],
     activeEffects: [],
     eventLastHit: {},
     eventLastMinute: {},
     scheduleItems: [],
-    injectionEnabled: true,
   };
 }
 
@@ -83,6 +84,7 @@ function sanitizeEmotionUpdateCfg(raw: unknown, fallback: EmotionUpdateCfg): Emo
     debounceMinutes: num(r.debounceMinutes, fallback.debounceMinutes, 0.05, 1440),
     timeoutMs: Math.round(num(r.timeoutMs, fallback.timeoutMs, 1000, 60000)),
     minConfidence: num(r.minConfidence, fallback.minConfidence, 0, 100),
+    minTurns: Math.round(num(r.minTurns, fallback.minTurns, 1, 50)),
   };
 }
 
@@ -172,6 +174,19 @@ export function sanitizeAgentState(raw: unknown): AgentState {
   }
   moodHistory.sort((a, b) => b.at - a.at);
 
+  const pendingExchange: PendingExchange[] = [];
+  if (Array.isArray(r.pendingExchange)) {
+    for (const item of r.pendingExchange as Array<Record<string, unknown>>) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const at = Number(item.at);
+      if (!Number.isFinite(at) || at <= 0) continue;
+      const text = typeof item.text === 'string' ? item.text.trim().slice(0, 2000) : '';
+      if (text === '') continue;
+      pendingExchange.push({ at, text });
+    }
+  }
+  pendingExchange.sort((a, b) => a.at - b.at);
+
   const out: AgentState = {
     version: 1,
     agentId: typeof r.agentId === 'string' ? r.agentId : fallback.agentId,
@@ -190,11 +205,11 @@ export function sanitizeAgentState(raw: unknown): AgentState {
         : '',
     },
     moodHistory: moodHistory.slice(0, 10),
+    pendingExchange: pendingExchange.slice(0, 50),
     activeEffects,
     eventLastHit,
     eventLastMinute,
     scheduleItems: sanitizeScheduleItems(r.scheduleItems),
-    injectionEnabled: typeof r.injectionEnabled === 'boolean' ? r.injectionEnabled : fallback.injectionEnabled,
   };
 
   // Mount only when the field is explicitly present (unset fields are not persisted).
@@ -245,6 +260,7 @@ export function resolveAgentState(state: AgentState, config: ResolvedConfig): Re
       debounceMinutes: config.emotions.debounceMinutes,
       timeoutMs: config.emotions.timeoutMs,
       minConfidence: config.emotions.minConfidence,
+      minTurns: config.emotions.minTurns,
     },
     emotionCategories: state.emotionCategories ?? config.emotions.categories,
     scheduleTypes: state.scheduleTypes ?? config.scheduleTypes,

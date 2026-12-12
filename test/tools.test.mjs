@@ -39,6 +39,22 @@ test('configSet scope=agent 改 emotions.updateEnabled 不丢失自定义 catego
   assert.equal(st.emotionCategories.find((c) => c.id === 'joy').baseline, 0.5, '自定义 baseline 不应被回退默认 0.06');
 });
 
+test('configSet scope=agent 改 emotions.minTurns 持久化到 agent', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store, mem } = makeStore(cfg);
+  await store.set('main', defaultAgentState('main', cfg));
+  let currentCfg = cfg;
+  const tools = createTools(
+    { store, getConfig: () => currentCfg, setConfig: (n) => { currentCfg = n; } },
+    CTX,
+  );
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotions: { minTurns: 7 } } });
+  assert.equal(res.details.ok, true);
+  const st = mem.get('agent:main');
+  assert.equal(st.emotionUpdate.minTurns, 7, 'minTurns 应随 emotions 覆盖持久化');
+});
+
 test('configSet scope=template 改 scheduleTypes 按 id 增量合并（不丢其它 id 速率）', async () => {
   const cfg = resolveConfig({ whitelist: ['main'], allowTemplateWrites: true, scheduleTypes: [{ id: 'work', sleepinessPerHour: 3 }] });
   const { store } = makeStore(cfg);
@@ -118,8 +134,22 @@ test('psyche_state_reset scope=config 只重置配置参数，不动情绪/困�
   assert.ok(Math.abs(st.emotions.calm - 0.6) < 1e-9, '情绪分布应保持不变');
 });
 
-test('scheduleSet scope=global 默认被拒绝（allowSharedSchedule=false）', async () => {
+test('scheduleSet scope=global 默认允许（allowSharedSchedule 默认 true）', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store } = makeStore(cfg);
+  let currentCfg = cfg;
+  const tools = createTools(
+    { store, getConfig: () => currentCfg, setConfig: (n) => { currentCfg = n; } },
+    CTX,
+  );
+  const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
+  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: '开会', weekday: 1, start: '09:00', end: '10:00', type: 'normal' }] });
+  assert.equal(res.details.ok, true);
+  assert.equal(currentCfg.scheduleItems.length, 1, '全局日程应被写入');
+});
+
+test('scheduleSet scope=global 显式 allowSharedSchedule=false 时被拒绝', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], allowSharedSchedule: false });
   const { store } = makeStore(cfg);
   let currentCfg = cfg;
   const tools = createTools(
@@ -209,4 +239,36 @@ test('withAgentLock 串行链 settle 后清理自身锁（locks 不再只增不�
   await store.withAgentLock('main', async () => {});
   await store.withAgentLock('main', async () => {});
   assert.equal(store.locks.size, 0, '多次串行调用后仍应为空');
+});
+
+test('configSet scope=agent 的 initialSleepiness 被忽略（不再是当前困倦的 legacy 别名）', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store, mem } = makeStore(cfg);
+  const s = defaultAgentState('main', cfg);
+  s.sleepiness = 40;
+  await store.set('main', s);
+  let currentCfg = cfg;
+  const tools = createTools(
+    { store, getConfig: () => currentCfg, setConfig: (n) => { currentCfg = n; } },
+    CTX,
+  );
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { initialSleepiness: 80 } });
+  assert.equal(res.details.ok, true);
+  assert.match(res.content[0].text, /仅 scope=template 有效/);
+  assert.equal(mem.get('agent:main').sleepiness, 40, '当前困倦不应被 initialSleepiness 覆盖');
+});
+
+test('psyche_config_query 报告 debounce/minTurns/timeoutMs', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], emotions: { debounceMinutes: 5, minTurns: 6, timeoutMs: 12000 } });
+  const { store } = makeStore(cfg);
+  await store.set('main', defaultAgentState('main', cfg));
+  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
+  const configQuery = tools.find((t) => t.name === 'psyche_config_query');
+  const res = await configQuery.execute('c1', {});
+  assert.equal(res.details.ok, true);
+  const text = res.content[0].text;
+  assert.match(text, /防抖 5 分钟/);
+  assert.match(text, /累积触发 ≥6 轮/);
+  assert.match(text, /推理超时 12s/);
 });

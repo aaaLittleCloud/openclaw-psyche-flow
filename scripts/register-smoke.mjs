@@ -13,6 +13,7 @@ const fakeStore = {
 
 const api = {
   pluginConfig: { whitelist: ["main"], defaultAgentId: "main" },
+  registrationMode: "full",
   on: (name, handler) => hooks.push({ name, handler }),
   registerTool: (tool) => {
     if (typeof tool === 'function') {
@@ -38,6 +39,31 @@ const api = {
 };
 
 entry.register(api);
+
+// 场景二：cli-metadata 注册阶段，宿主隔离运行时（访问即抛错）。register 应提前返回、不触碰
+// api.runtime、不注册钩子与工具；否则插件会进入 dormant（线上日志三层故障的根因之一）。
+let cliMetaOk = false;
+{
+  let runtimeTouched = false;
+  const cliMetaApi = {
+    pluginConfig: {},
+    registrationMode: "cli-metadata",
+    on: () => { throw new Error("cli-metadata 阶段不应注册钩子"); },
+    registerTool: () => { throw new Error("cli-metadata 阶段不应注册工具"); },
+    runtime: {
+      state: {
+        openKeyedStoreV2: () => { runtimeTouched = true; throw new Error("cli-metadata 阶段不应触碰 runtime"); },
+      },
+      subagent: { complete: async () => ({ text: "" }) },
+    },
+  };
+  try {
+    entry.register(cliMetaApi);
+  } catch (error) {
+    console.error("CLI-METADATA SMOKE: register threw", error);
+  }
+  cliMetaOk = !runtimeTouched;
+}
 
 const names = tools.map((t) => t.name).sort();
 console.log("hooks:", hooks.map((h) => h.name).join(", "));
@@ -89,10 +115,10 @@ try {
   console.error("RUNTIME SMOKE: hook/tool invocation threw", error);
 }
 
-if (hooksOk && toolsOk && storeOk && injectOk && endOk && toolOk) {
+if (hooksOk && toolsOk && storeOk && injectOk && endOk && toolOk && cliMetaOk) {
   console.log("SMOKE: PASS");
   process.exit(0);
 } else {
-  console.error("SMOKE: FAIL", { hooksOk, toolsOk, storeOk, injectOk, endOk, toolOk });
+  console.error("SMOKE: FAIL", { hooksOk, toolsOk, storeOk, injectOk, endOk, toolOk, cliMetaOk });
   process.exit(1);
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  sanitizeSleepinessCfg, advanceSleepiness, drainForReply, sleepinessLabel,
+  sanitizeSleepinessCfg, advanceSleepiness, drainForReply,
 } from '../src/energy.ts';
 
 const TZ = 'Asia/Shanghai';
@@ -76,19 +76,4 @@ test('drainForReply：按字数增加困倦感（正向更困）并 clamp 0..100
   assert.equal(drainForReply({ sleepiness: 95 }, cfg, 20000), 100);
   assert.equal(drainForReply({ sleepiness: 25 }, cfg, -5), 25);
   assert.equal(drainForReply({ sleepiness: 90 }, cfg, 10000), 100);
-});
-
-test('sleepinessLabel：边界分段', () => {
-  assert.equal(sleepinessLabel(0), '精神饱满');
-  assert.equal(sleepinessLabel(19), '精神饱满');
-  assert.equal(sleepinessLabel(20), '清醒');
-  assert.equal(sleepinessLabel(39), '清醒');
-  assert.equal(sleepinessLabel(40), '有点困');
-  assert.equal(sleepinessLabel(59), '有点困');
-  assert.equal(sleepinessLabel(60), '困倦');
-  assert.equal(sleepinessLabel(79), '困倦');
-  assert.equal(sleepinessLabel(80), '困得不行');
-  assert.equal(sleepinessLabel(100), '困得不行');
-  assert.equal(sleepinessLabel(-5), '精神饱满');
-  assert.equal(sleepinessLabel(150), '困得不行');
 });

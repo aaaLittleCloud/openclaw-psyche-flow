@@ -7,22 +7,14 @@
  * timestamp, never throws.
  */
 
+import { EMOTION_NAMES } from './prompts.js';
+
 /** The 8 emotion ids (fixed order). */
 export const EMOTION_IDS = Object.freeze([
   'joy', 'sadness', 'anger', 'calm', 'fear', 'disgust', 'surprise', 'contempt',
 ]);
 
-/** Emotion display names. */
-export const EMOTION_NAMES: Readonly<Record<string, string>> = Object.freeze({
-  joy: '愉悦',
-  sadness: '悲伤',
-  anger: '愤怒',
-  calm: '平静',
-  fear: '恐惧',
-  disgust: '厌恶',
-  surprise: '惊讶',
-  contempt: '轻蔑',
-});
+export { EMOTION_NAMES };
 
 export type EmotionId = (typeof EMOTION_IDS)[number];
 export type EmotionMap = Record<EmotionId, number>;
@@ -112,6 +104,7 @@ export interface EmotionConfig {
   debounceMinutes: number;
   timeoutMs: number;
   minConfidence: number;
+  minTurns: number;
   categories: EmotionCategory[];
 }
 
@@ -122,6 +115,7 @@ export interface EmotionUpdateCfg {
   debounceMinutes: number;
   timeoutMs: number;
   minConfidence: number;
+  minTurns: number;
 }
 
 export function sanitizeEmotionConfig(raw: unknown): EmotionConfig {
@@ -162,6 +156,7 @@ export function sanitizeEmotionConfig(raw: unknown): EmotionConfig {
     debounceMinutes: num(r.debounceMinutes, 2, 0.05, 1440),
     timeoutMs: Math.round(num(r.timeoutMs, 8000, 1000, 60000)),
     minConfidence: num(r.minConfidence, 50, 0, 100),
+    minTurns: Math.round(num(r.minTurns, 3, 1, 50)),
     categories,
   };
 }
@@ -273,12 +268,16 @@ export interface TopEmotion {
   percent: number;
 }
 
-/** Top n emotions (by share descending, ties by EMOTION_IDS order): [{id, name, percent(integer)}]. */
-export function topEmotions(values: unknown, n = 3): TopEmotion[] {
+/**
+ * Top n emotions (by share descending, ties by EMOTION_IDS order): [{id, name, percent(integer)}].
+ * `names` overrides the display name per id (e.g. custom emotionCategories); missing ids fall back to
+ * EMOTION_NAMES. The id is always the stable English id, never the display name.
+ */
+export function topEmotions(values: unknown, n = 3, names?: Readonly<Record<string, string>>): TopEmotion[] {
   const dist = normalizeEmotions(values);
   const cap = Number.isInteger(n) ? Math.max(1, n) : 3;
   return EMOTION_IDS
-    .map((id) => ({ id, name: EMOTION_NAMES[id], value: dist[id], percent: Math.round(dist[id] * 100) }))
+    .map((id) => ({ id, name: names?.[id] ?? EMOTION_NAMES[id], value: dist[id], percent: Math.round(dist[id] * 100) }))
     .sort((a, b) => b.value - a.value || EMOTION_IDS.indexOf(a.id) - EMOTION_IDS.indexOf(b.id))
     .slice(0, cap)
     .map(({ id, name, percent }) => ({ id, name, percent }));

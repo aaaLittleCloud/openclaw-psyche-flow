@@ -9,6 +9,7 @@
  */
 import crypto from 'node:crypto';
 import { sanitizeInlineText } from './utils.js';
+import { TYPE_LABELS } from './prompts.js';
 
 export type ScheduleType = 'normal' | 'sleep' | 'rest' | 'work' | 'sport' | 'social' | 'leisure';
 
@@ -25,10 +26,6 @@ export interface ScheduleItem {
 
 const WEEKDAY_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const TYPES: ScheduleType[] = ['normal', 'sleep', 'rest', 'work', 'sport', 'social', 'leisure'];
-/** Built-in Chinese labels per type (SCHEDULE-TYPES §3; overridable via the typeNames argument). */
-const TYPE_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  normal: '其他', sleep: '睡眠', rest: '休息', work: '工作', sport: '运动', social: '社交', leisure: '娱乐',
-});
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 86400e3;
@@ -90,7 +87,12 @@ export function sanitizeScheduleItems(raw: unknown): ScheduleItem[] {
   if (!Array.isArray(raw)) return [];
   const out: ScheduleItem[] = [];
   for (const entry of raw) {
-    const v = validateEntry(entry, false);
+    // Backward-compatible load: entries without `type` default to 'normal' (older data / hand-written config),
+    // so enforcing `type` only affects new tool adds, not previously stored schedules.
+    const normalized = (entry && typeof entry === 'object' && !Array.isArray(entry) && (entry as Record<string, unknown>).type === undefined)
+      ? { ...(entry as Record<string, unknown>), type: 'normal' }
+      : entry;
+    const v = validateEntry(normalized, false);
     if (v.ok) {
       out.push(v.entry);
       if (out.length >= 200) break;
@@ -173,7 +175,7 @@ export function validateEntry(entry: unknown, partial = false, opts: ValidateEnt
   if (has('type')) {
     if (!TYPES.includes(e.type as ScheduleType)) problems.push('type 必须是 normal/sleep/rest/work/sport/social/leisure 之一');
     else result.type = e.type as ScheduleType;
-  } else if (!partial) result.type = 'normal';
+  } else if (!partial) problems.push('缺少 type（日程类型，决定困倦速率：normal/sleep/rest/work/sport/social/leisure）');
 
   if (has('note')) {
     const s = typeof e.note === 'string' ? sanitizeInlineText(e.note) : '';

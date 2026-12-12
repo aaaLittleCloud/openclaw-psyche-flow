@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseCron, cronMatches, sanitizeEvents, validateEventGroups,
-  rollDailyEvents, expireEvents, activeEvents, forceRoll, previewEvents,
+  rollDailyEvents, expireEvents, activeEvents,
   DEFAULT_EVENT_VALUES,
 } from '../src/events.ts';
 import { defaultAgentState } from '../src/state.ts';
@@ -317,17 +317,6 @@ test('expireEvents / activeEvents：endsAt≤now 过滤', () => {
   assert.deepEqual(act, [{ eventId: 'e1', name: '事件一', text: '今天精神不错。', endsAt: NINE_AM + 480 * 60e3 }]);
 });
 
-test('forceRoll：忽略 cron/probability/每分钟闸/冷却，直接应用一次', () => {
-  const s1 = rollDailyEvents(baseState(), eventCfg, NINE_AM, TZ);
-  const s2 = forceRoll(s1, { ...eventCfg, randomEventsEnabled: false }, 'e1', NINE_AM + 3600e3);
-  assert.equal(s2.activeEffects.length, 2);
-  assert.equal(s2.sleepiness, 20);
-  const s3 = forceRoll(s1, eventCfg, undefined, NINE_AM + 3600e3);
-  assert.equal(s3.activeEffects.length, 3);
-  const s4 = forceRoll(s1, eventCfg, 'nope', NINE_AM + 3600e3);
-  assert.deepEqual(s4, s1);
-});
-
 const groupCfg = (overrides = {}) => ({
   randomEventsEnabled: true,
   randomEvents: [
@@ -371,61 +360,4 @@ test('exclusiveGroup：不同组与空组事件同一分钟可同时生效', () 
   const s = rollDailyEvents(baseState(), cfg, NOON, TZ);
   assert.deepEqual(s.activeEffects.map((e) => e.eventId).sort(), ['a', 'b', 'c', 'd']);
   assert.equal(s.sleepiness, 10);
-});
-
-test('exclusiveGroup：forceRoll 无视组闸，同组两个都可生效', () => {
-  const cfg = groupCfg({ a: { probability: 1 }, b: { probability: 0 } });
-  const s1 = rollDailyEvents(baseState(), cfg, NOON, TZ);
-  assert.equal(s1.activeEffects.length, 1);
-  assert.equal(s1.activeEffects[0].eventId, 'a');
-  const s2 = forceRoll(s1, cfg, 'b', NOON + 3600e3);
-  assert.equal(s2.activeEffects.length, 2);
-  assert.equal(s2.activeEffects[1].eventId, 'b');
-  assert.equal(s2.sleepiness, 3);
-});
-
-test('previewEvents：未来 24h 下一次匹配、排序、概率与组透传', () => {
-  const eight = Date.UTC(2026, 11, 1, 0, 0, 0);
-  const events = [
-    { id: 'a', name: '事件A', cron: '0 9 * * *', probability: 0.7 },
-    { id: 'b', name: '事件B', cron: '30 9 * * *', probability: 0.5, exclusiveGroup: 'g' },
-  ];
-  const rows = previewEvents(events, baseState(), eight, TZ);
-  assert.deepEqual(rows, [
-    { id: 'a', name: '事件A', nextAt: Date.UTC(2026, 11, 1, 1, 0, 0), probability: 0.7, blockedUntil: null, exclusiveGroup: '' },
-    { id: 'b', name: '事件B', nextAt: Date.UTC(2026, 11, 1, 1, 30, 0), probability: 0.5, blockedUntil: null, exclusiveGroup: 'g' },
-  ]);
-  const ten = Date.UTC(2026, 11, 1, 2, 0, 0);
-  const rows2 = previewEvents([{ id: 'a', name: 'A', cron: '0 9 * * *', probability: 0.7 }], baseState(), ten, TZ);
-  assert.equal(rows2[0].nextAt, Date.UTC(2026, 11, 2, 1, 0, 0));
-});
-
-test('previewEvents：冷却 → blockedUntil 正确、冷却后下一次匹配或 null', () => {
-  const ten = Date.UTC(2026, 11, 1, 2, 0, 0);
-  const st = baseState();
-  st.eventLastHit.a = ten - 12 * 3600e3;
-  const rows = previewEvents(
-    [{ id: 'a', name: 'A', cron: '0 9 * * *', probability: 0.7, cooldownDays: 1 }],
-    st, ten, TZ,
-  );
-  assert.equal(rows[0].blockedUntil, st.eventLastHit.a + 86400e3);
-  assert.equal(rows[0].nextAt, Date.UTC(2026, 11, 2, 1, 0, 0));
-  const rows2 = previewEvents(
-    [{ id: 'a', name: 'A', cron: '0 9 * * *', probability: 0.7, cooldownDays: 2 }],
-    st, ten, TZ,
-  );
-  assert.equal(rows2[0].nextAt, null);
-  assert.equal(rows2[0].blockedUntil, st.eventLastHit.a + 2 * 86400e3);
-});
-
-test('previewEvents：nextAt 升序、超 20 行截断', () => {
-  const eight = Date.UTC(2026, 11, 1, 0, 0, 0);
-  const events = Array.from({ length: 25 }, (_, i) => ({
-    id: `e${i}`, name: `E${i}`, cron: `${i} 9 * * *`, probability: 0.5, exclusiveGroup: '',
-  }));
-  const rows = previewEvents(events, baseState(), eight, TZ);
-  assert.equal(rows.length, 20);
-  assert.equal(rows[0].id, 'e0');
-  assert.equal(rows[19].id, 'e19');
-  for (let i = 1; i < rows.length; i += 1) assert.ok(rows[i].nextAt >= rows[i - 1].nextAt);
 });

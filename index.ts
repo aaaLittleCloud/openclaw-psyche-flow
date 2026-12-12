@@ -23,20 +23,25 @@ function textOf(content: unknown): string {
   return "";
 }
 
-/** Pull the final user/assistant text from agent_end's messages (used for sleepiness drain and emotion update). */
+/**
+ * Pull all user/assistant text from agent_end's messages (used for sleepiness drain and emotion update).
+ * Every message of each role is CONCATENATED (newline-joined), not overwritten — so a multi-turn run
+ * keeps the whole exchange instead of only the last message of each role.
+ */
 function extractExchange(messages: unknown): { userText: string; assistantText: string } {
-  let userText = "";
-  let assistantText = "";
+  const userParts: string[] = [];
+  const assistantParts: string[] = [];
   const list = Array.isArray(messages) ? messages : [];
   for (const m of list) {
     if (!m || typeof m !== "object") continue;
     const o = m as Record<string, unknown>;
     const role = typeof o.role === "string" ? o.role : "";
     const text = textOf(o.content);
-    if (role === "user") userText = text;
-    else if (role === "assistant") assistantText = text;
+    if (text === "") continue;
+    if (role === "user") userParts.push(text);
+    else if (role === "assistant") assistantParts.push(text);
   }
-  return { userText, assistantText };
+  return { userText: userParts.join("\n"), assistantText: assistantParts.join("\n") };
 }
 
 /** Idempotent dedup for agent_end: a given runId is handled only once (channel-backed paths may re-dispatch). */
@@ -49,6 +54,12 @@ export default definePluginEntry({
     "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a classified schedule and cron random events.",
   register(api) {
     try {
+      // During "cli-metadata" registration the host intentionally isolates the runtime (it is scanning
+      // plugin CLI metadata). We contribute no CLI commands, so return before touching api.runtime —
+      // otherwise this registration throws and the plugin stays dormant (the "runtime is intentionally
+      // unavailable during cli-metadata registration" log line).
+      if (api.registrationMode === "cli-metadata") return;
+
       // 1. Runtime config (read-only api.pluginConfig snapshot + persisted template overlay).
       const pluginRaw = api.pluginConfig ?? {};
       let config: ResolvedConfig = resolveConfig(pluginRaw);
@@ -67,17 +78,25 @@ export default definePluginEntry({
       });
       const templateStore = new TemplateStore(templateBackend);
       // Overlay the template onto config once its async load completes; both hooks await it first to avoid
-      // using an un-overlaid config on the first round.
-      const templateReady: Promise<void> = (async () => {
-        const persisted = await templateStore.load();
-        if (persisted) {
-          config = resolveConfig({ ...pluginRaw, ...persisted });
+      // using an un-overlaid config on the first round. The load is lazy — it only starts on the first hook
+      // invocation (a live agent runtime), so short-lived host runs (CLI discovery / metadata scans) never
+      // start an async read against a runtime that is about to exit ("runtime is no longer active").
+      let templateReady: Promise<void> | null = null;
+      const ensureTemplateReady = (): Promise<void> => {
+        if (!templateReady) {
+          templateReady = (async () => {
+            const persisted = await templateStore.load();
+            if (persisted) {
+              config = resolveConfig({ ...pluginRaw, ...persisted });
+            }
+          })();
         }
-      })();
+        return templateReady;
+      };
 
       // 3. before_prompt_build: inject the dynamic state block (fail-closed).
       api.on("before_prompt_build", async (_event, ctx) => {
-        await templateReady;
+        await ensureTemplateReady();
         const agentCtx: AgentContextLike = {
           agentId: ctx.agentId,
           sessionKey: ctx.sessionKey,
@@ -91,9 +110,6 @@ export default definePluginEntry({
         // Sync cache read; on a first-round miss fall back to the default state (with the current config template;
         // agent_end will backfill asynchronously and it takes effect from the next round).
         const base = store.peek(decision.agentId) ?? defaultAgentState(decision.agentId, config);
-        // Injection switch (mirrors the original injectionEnabled gate; currently always true, kept defensively).
-        if (base.injectionEnabled === false) return;
-
         // Full advance: emotion decay + sleepiness advance + activity emotion drift + random-event rolls + effect expiry.
         const merged = [...config.scheduleItems, ...base.scheduleItems];
         const next = advanceAgentState(base, config, merged, now);
@@ -107,9 +123,9 @@ export default definePluginEntry({
         return { appendContext: dynamic };
       });
 
-      // 4. agent_end: sleepiness drain + fire-and-forget emotion auto-update (idempotent per runId).
+      // 4. agent_end: sleepiness drain + buffered/awaited emotion auto-update (idempotent per runId).
       api.on("agent_end", async (event, ctx) => {
-        await templateReady;
+        await ensureTemplateReady();
 
         // Idempotent dedup: a given runId's agent_end is handled only once (channel-backed paths may re-dispatch).
         const runId = event.runId ?? ctx.runId;
@@ -152,15 +168,30 @@ export default definePluginEntry({
               await store.set(key, s);
             });
           }
-          // Emotion update only feeds ≤400 chars of the final exchange (plan §3.2); sleepiness drain still uses the
-          // full reply length (the drain above).
-          const userClip = [...userText].slice(0, 400).join("");
-          const assistantClip = [...assistantText].slice(0, 400).join("");
-          const exchange = userClip === "" ? assistantClip : `${userClip}\n${assistantClip}`;
           // Failed rounds skip the emotion update (the sleepiness drain already ran against the actual reply text);
-          // only successful, non-empty rounds trigger inference.
+          // only successful, non-empty rounds buffer an exchange for inference.
           if (event.success === false) return;
-          scheduleEmotionUpdate(
+          // Clip each role to ≤1000 chars per exchange (was 400, widened so multi-turn context isn't lost);
+          // the full reply length still feeds the drain above.
+          const userClip = [...userText].slice(0, 1000).join("");
+          const assistantClip = [...assistantText].slice(0, 1000).join("");
+          const exchange = userClip === "" ? assistantClip : `${userClip}\n${assistantClip}`;
+          if (exchange !== "") {
+            // Buffer this successful exchange; scheduleEmotionUpdate drains the whole debounce window (or fires
+            // early once enough turns accumulate via minTurns). Serialized with the other writes for this agent.
+            // Skipped entirely when the emotion auto-update is disabled (no point buffering a buffer that never drains).
+            await store.withAgentLock(key, async () => {
+              const s = await store.get(key);
+              if (resolveAgentState(s, config).emotionUpdate.updateEnabled !== true) return;
+              if (!Array.isArray(s.pendingExchange)) s.pendingExchange = [];
+              s.pendingExchange.push({ at: now, text: exchange });
+              if (s.pendingExchange.length > 50) s.pendingExchange = s.pendingExchange.slice(-50);
+              await store.set(key, s);
+            });
+          }
+          // Awaited (not fire-and-forget): subagent.complete is request-scoped and is rejected once the
+          // agent_end hook returns and the host closes its async work scope. The 8s timeout keeps it bounded.
+          await scheduleEmotionUpdate(
             store,
             () => config,
             (params) =>
@@ -172,7 +203,6 @@ export default definePluginEntry({
                 signal: params.signal,
               }),
             key,
-            exchange,
           );
         } catch (error) {
           console.warn("psyche-flow: agent_end handling failed", error);

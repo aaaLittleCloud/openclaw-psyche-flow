@@ -33,7 +33,7 @@ function systemTimezone(): string {
 /** §2 default config (deep-frozen; resolveConfig deep-clones before merging). */
 export const DEFAULTS = deepFreeze({
   allSessions: false,
-  allowSharedSchedule: false,
+  allowSharedSchedule: true,
   allowTemplateWrites: false,
   voiceOutput: false,
   whitelist: [] as string[],
@@ -46,6 +46,7 @@ export const DEFAULTS = deepFreeze({
     debounceMinutes: 2,
     timeoutMs: 8000,
     minConfidence: 50,
+    minTurns: 3,
     categories: [
       { id: 'joy', name: '愉悦', halfLifeHours: 4, baseline: 0.06 },
       { id: 'sadness', name: '悲伤', halfLifeHours: 6, baseline: 0.03 },
@@ -197,12 +198,10 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     ? r.emotions as Record<string, unknown>
     : {};
 
-  // allowSharedWrites is the legacy "one-switch" alias: true enables both shared-schedule and template writes (backward compatible).
-  const sharedWrites = typeof r.allowSharedWrites === 'boolean' ? r.allowSharedWrites : false;
   return {
     allSessions: typeof r.allSessions === 'boolean' ? r.allSessions : DEFAULTS.allSessions,
-    allowSharedSchedule: typeof r.allowSharedSchedule === 'boolean' ? r.allowSharedSchedule : sharedWrites,
-    allowTemplateWrites: typeof r.allowTemplateWrites === 'boolean' ? r.allowTemplateWrites : sharedWrites,
+    allowSharedSchedule: typeof r.allowSharedSchedule === 'boolean' ? r.allowSharedSchedule : DEFAULTS.allowSharedSchedule,
+    allowTemplateWrites: typeof r.allowTemplateWrites === 'boolean' ? r.allowTemplateWrites : DEFAULTS.allowTemplateWrites,
     voiceOutput: typeof r.voiceOutput === 'boolean' ? r.voiceOutput : DEFAULTS.voiceOutput,
     whitelist,
     defaultAgentId: typeof r.defaultAgentId === 'string' && r.defaultAgentId.trim() !== ''

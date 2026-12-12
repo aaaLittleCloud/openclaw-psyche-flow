@@ -78,9 +78,10 @@ openclaw-psyche-flow/
     读会话态 → 推进情绪/精力/日程漂移/cron 掷骰/效果过期
     → 渲染注入块（时刻/活动 → 情绪 → 困倦 → 日程/事件 → 行为指令）
     → return { appendSystemContext: 稳定行为指引, appendContext: 动态状态块 }
-→ 模型回复 → api.on("agent_end")（fire-and-forget）：
+→ 模型回复 → api.on("agent_end")：
     按最终回复长度 drain 精力（写盘）
-    fire-and-forget：subagent.complete 做情绪更新 → 解析 JSON → 6:4 混合 → 写盘
+    await：subagent.complete 做情绪更新 → 解析 JSON → 6:4 混合 → 写盘
+      （必须在钩子作用域内完成，否则宿主关闭 async work scope 会拒绝 subagent 调用）
 ```
 
 **为什么不用 `registerService`/调度器**：DSH 的情绪/精力/事件是「状态访问时惰性推进」，不需要后台定时器；只有「无对话也要推进」才需要 service（本版不做，见 §8 可选项）。这让核心链路最小、最少出错面。
@@ -114,9 +115,9 @@ api.on("before_prompt_build", (event, ctx) => {
 - **情绪更新**（默认开，防抖 2 分钟、超时 8 秒、失败跳过）：
   1. 从 `event.messages` 取最后一条 user 文本 + 最后一条 assistant 文本（各 ≤400 字）。
   2. `if (!event.success || 空文本 || 防抖未过 || 非白名单) return`。
-  3. fire-and-forget：`api.runtime.subagent.complete({ agentId: resolveAgentId(ctx), message: exchange, extraSystemPrompt: EMOTION_PROMPT, timeoutMs: 8000 })`。
-  4. `.then(parse → blend(6:4) → normalize → save).catch(记 diagnostics)`，**绝不 await、绝不 throw**。
-- `agent_end` 处理器保持轻量（官方 30s 默认超时），模型调用走 `subagent.complete` 的 fire-and-forget。
+  3. await：`api.runtime.subagent.complete({ agentId: resolveAgentId(ctx), message: exchange, extraSystemPrompt: EMOTION_PROMPT, timeoutMs: 8000 })`。
+  4. `await (parse → blend(6:4) → normalize → save)`，失败只记 diagnostics，**绝不 throw**。
+- `subagent.complete` 是 request-scoped：必须在 `agent_end` 钩子返回前 await 完成，否则宿主关闭 async work scope 会以 `Async work scope is closed` 拒绝（实测已触发）。8s 超时保证不超 30s 钩子预算。
 
 ### 3.3 后台推理 → `api.runtime.subagent.complete`（关键纠正）
 
