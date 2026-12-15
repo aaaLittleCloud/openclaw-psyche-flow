@@ -14,10 +14,10 @@ test('manifest: identity and package metadata agree, no stale description', () =
   assert.doesNotMatch(manifest.description, /classified schedule/);
 });
 
-test('manifest: tool contract lists exactly the seven registered tools', () => {
+test('manifest: tool contract lists exactly the eight registered tools', () => {
   const expected = [
     'psyche_config_query', 'psyche_config_set', 'psyche_event_query', 'psyche_event_set',
-    'psyche_schedule_query', 'psyche_schedule_set', 'psyche_state_reset',
+    'psyche_feel', 'psyche_schedule_query', 'psyche_schedule_set', 'psyche_state_reset',
   ];
   assert.deepEqual([...manifest.contracts.tools].sort(), expected.sort());
 });
@@ -35,15 +35,20 @@ test('manifest: scheduleItems schema has no schedule type field', () => {
 
 test('manifest: removed config fields are absent everywhere', () => {
   const raw = JSON.stringify(manifest);
-  for (const gone of ['scheduleDrift', 'allowSharedSchedule', 'allowTemplateWrites', 'TYPE_LABELS']) {
+  for (const gone of ['scheduleDrift', 'allowSharedSchedule', 'allowTemplateWrites', 'TYPE_LABELS',
+    'updateEnabled', 'debounceMinutes', 'timeoutMs', 'minConfidence', 'minTurns']) {
     assert.ok(!raw.includes(gone), `manifest must not mention removed field ${gone}`);
   }
   assert.deepEqual(Object.keys(manifest.configSchema.properties.sleepinessCfg.properties), ['drainPerReplyChar']);
+  assert.deepEqual(Object.keys(manifest.configSchema.properties.emotions.properties), ['categories']);
 });
 
-test('manifest: random events keep cooldown and one-day duration cap', () => {
+test('manifest: random events keep cooldown, one-day duration cap and one-shot deltas', () => {
   const props = manifest.configSchema.properties.randomEvents.items.properties;
   assert.ok('cooldownDays' in props);
   assert.ok('durationMinutes' in props);
   assert.equal(props.durationMinutes.maximum, 1440);
+  assert.ok('emotionDelta' in props && 'sleepinessDelta' in props);
+  assert.equal(props.sleepinessDelta.minimum, -100);
+  assert.equal(props.sleepinessDelta.maximum, 100);
 });

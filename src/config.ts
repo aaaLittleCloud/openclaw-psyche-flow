@@ -30,11 +30,6 @@ export const DEFAULTS = deepFreeze({
   budgetChars: 1200,
   refreshMinutes: 5,
   emotions: {
-    updateEnabled: true,
-    debounceMinutes: 2,
-    timeoutMs: 8000,
-    minConfidence: 50,
-    minTurns: 3,
     categories: [
       { id: 'joy', name: 'Joy', halfLifeHours: 4 },
       { id: 'sadness', name: 'Sadness', halfLifeHours: 6 },
@@ -53,14 +48,17 @@ export const DEFAULTS = deepFreeze({
     {
       id: 'good-sleep', name: 'Slept well', text: 'Slept well last night and feel refreshed today.', cron: '0 7 * * *',
       probability: 0.6, cooldownDays: 1, durationMinutes: 1440, exclusiveGroup: '',
+      emotionDelta: { joy: 0.15 }, sleepinessDelta: -25,
     },
     {
       id: 'nightmare', name: 'Had a nightmare', text: 'Had a nightmare last night and feel a bit unsettled.', cron: '0 3 * * *',
       probability: 0.4, cooldownDays: 2, durationMinutes: 1440, exclusiveGroup: '',
+      emotionDelta: { fear: 0.2, sadness: 0.1 }, sleepinessDelta: 5,
     },
     {
       id: 'small-joy', name: 'A small joy', text: 'Something small and pleasant happened today.', cron: '0 12 * * *',
       probability: 0.5, cooldownDays: 1, durationMinutes: 1440, exclusiveGroup: '',
+      emotionDelta: { joy: 0.2 }, sleepinessDelta: 0,
     },
   ] as RandomEvent[],
   scheduleItems: [] as ScheduleItem[],

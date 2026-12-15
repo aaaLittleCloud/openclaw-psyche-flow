@@ -4,7 +4,7 @@ import { defaultAgentState, sanitizeAgentState, resolveAgentState } from '../src
 import { resolveConfig } from '../src/config.ts';
 
 const CONFIG_FIELDS = [
-  'sleepinessCfg', 'timezone', 'budgetChars', 'refreshMinutes', 'emotionUpdate',
+  'sleepinessCfg', 'timezone', 'budgetChars', 'refreshMinutes',
   'emotionCategories', 'randomEvents', 'randomEventsEnabled', 'voiceOutput',
 ];
 
@@ -18,7 +18,7 @@ test('defaultAgentState: config-override fields are all unset (not persisted)', 
   assert.equal(typeof s.emotions.calm, 'number');
   assert.equal(Array.isArray(s.scheduleItems), true);
   assert.equal(s.scheduleItems.length, 0, 'schedule starts empty — no built-in type table');
-  assert.equal(s.sleepinessRate, 0, 'sleepiness rate starts at 0 (steady) until the model sets it');
+  assert.equal(s.sleepinessRate, 0, 'sleepiness rate starts at 0 (steady) until the agent reports one');
   assert.deepEqual(s.emotionGrowth, {}, 'emotion growth rates start empty');
 });
 
@@ -125,37 +125,36 @@ test('sanitizeAgentState round-trip: unset state stays unset after reload', () =
   for (const k of CONFIG_FIELDS) assert.equal(reloaded[k], undefined, `${k} should stay unset`);
 });
 
-test('sanitizeAgentState: pendingExchange cleaning (ascending, drop blank, text truncated to 2000)', () => {
+test('sanitizeAgentState: removed background-inference fields are not retained', () => {
   const now = Date.now();
   const raw = {
     ...defaultAgentState('s1'),
-    pendingExchange: [
-      { at: now + 2000, text: 'after' },
-      { at: now, text: '  ' },
-      { at: now + 1000, text: 'm'.repeat(3000) },
-      { at: now + 500, text: 'before' },
-    ],
+    pendingExchange: [{ at: now, text: 'old dialogue' }],
+    resetEpoch: 7,
+    lastMoodUpdate: { at: now, reason: 'old' },
+    emotionUpdate: { minTurns: 4, debounceMinutes: 2 },
   };
   const cleaned = sanitizeAgentState(raw);
-  assert.equal(cleaned.pendingExchange.length, 3, 'blank entries should be dropped');
-  assert.equal(cleaned.pendingExchange[0].text, 'before');
-  assert.equal(cleaned.pendingExchange[1].text, 'm'.repeat(2000), 'text should truncate to 2000');
-  assert.equal(cleaned.pendingExchange[2].text, 'after');
+  assert.equal('pendingExchange' in cleaned, false, 'pendingExchange dropped');
+  assert.equal('resetEpoch' in cleaned, false, 'resetEpoch dropped');
+  assert.equal('lastMoodUpdate' in cleaned, false, 'lastMoodUpdate dropped');
+  assert.equal('emotionUpdate' in cleaned, false, 'emotionUpdate dropped');
 });
 
-test('sanitizeAgentState: pendingExchange truncated to 50 (keeps the latest 50)', () => {
+test('sanitizeAgentState: moodHistory cleaned newest-first and bounded to 10', () => {
   const now = Date.now();
-  const raw = { ...defaultAgentState('s1'), pendingExchange: Array.from({ length: 60 }, (_, i) => ({ at: now + i, text: `t${i}` })) };
-  const cleaned = sanitizeAgentState(raw);
-  assert.equal(cleaned.pendingExchange.length, 50);
-  assert.equal(cleaned.pendingExchange[0].text, 't10', 'after sorting, keep the latest 50 (drop the oldest t0..t9)');
-  assert.equal(cleaned.pendingExchange[49].text, 't59');
+  const history = Array.from({ length: 12 }, (_, i) => ({ at: now + i, reason: `r${i}` }));
+  history.push({ at: 0, reason: 'invalid' });
+  const cleaned = sanitizeAgentState({ ...defaultAgentState('s1'), moodHistory: history });
+  assert.equal(cleaned.moodHistory.length, 10);
+  assert.equal(cleaned.moodHistory[0].reason, 'r11', 'newest first');
+  assert.equal(cleaned.moodHistory.some((m) => m.reason === 'invalid'), false);
 });
 
-test('resolveAgentState: emotionUpdate fallback to global includes minTurns', () => {
-  const cfg = resolveConfig({ emotions: { minTurns: 5 } });
+test('resolveAgentState: emotion categories fall back to global, overrides preserved', () => {
+  const cfg = resolveConfig({ emotions: { categories: [{ id: 'joy', name: 'Joy', halfLifeHours: 3 }] } });
   const s = defaultAgentState('s1', cfg);
   const r = resolveAgentState(s, cfg);
-  assert.equal(r.emotionUpdate.minTurns, 5);
-  assert.equal(s.emotionUpdate, undefined, 'still unset when not explicitly overridden');
+  assert.equal(r.emotionCategories.find((c) => c.id === 'joy').halfLifeHours, 3);
+  assert.equal(s.emotionCategories, undefined, 'still unset when not explicitly overridden');
 });

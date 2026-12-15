@@ -2,15 +2,15 @@
  * openclaw-psyche-flow — sleepiness model.
  *
  * A single sleepiness variable (0 = fully awake, 100 = exhausted). Sleepiness moves from two sources:
- *  ① model-defined rate — while the agent is awake, sleepiness drifts by `state.sleepinessRate`
- *     (per-hour rate, ±, negative = recover). The model sets the rate at each emotion update based on
- *     the conversation and the current activity's mental load; between updates the last rate holds.
+ *  ① reported rate — while the agent is awake, sleepiness drifts by `state.sleepinessRate`
+ *     (per-hour rate, ±, negative = recover). The agent reports the rate via psyche_feel based on its
+ *     current activity; between reports the last rate holds.
  *  ② reply drain — replies add sleepiness per character (sleepinessCfg.drainPerReplyChar).
  * Pure functions, never throw.
  */
 import { clamp, num } from './utils.js';
 
-/** Sleepiness config (model-driven rate lives on state, not here). */
+/** Sleepiness config (the agent-reported rate lives on state, not here). */
 export interface SleepinessCfg {
   drainPerReplyChar: number;
 }
@@ -28,7 +28,7 @@ export function sanitizeSleepinessCfg(raw: unknown): SleepinessCfg {
 export const SLEEPINESS_RATE_MIN = -20;
 export const SLEEPINESS_RATE_MAX = 20;
 
-/** Sanitize a model-defined sleepiness rate: finite → clamp to ±20/h, invalid → 0 (hold steady). */
+/** Sanitize an agent-reported sleepiness rate: finite → clamp to ±20/h, invalid → 0 (hold steady). */
 export function sanitizeSleepinessRate(raw: unknown): number {
   const n = Number(raw);
   return Number.isFinite(n) ? clamp(n, SLEEPINESS_RATE_MIN, SLEEPINESS_RATE_MAX) : 0;
@@ -42,7 +42,7 @@ export interface SleepinessStateLike {
 }
 
 /**
- * Advance sleepiness over Δt=(now-sleepinessAt) by the model-defined hourly rate:
+ * Advance sleepiness over Δt=(now-sleepinessAt) by the agent-reported hourly rate:
  * sleepiness += rate·ΔtHours (linear), then clamp 0..100. Δt is capped at 7 days so a long absence
  * cannot integrate an unbounded stretch; between emotion updates the last rate holds.
  * Returns {sleepiness, sleepinessAt} without mutating the input.

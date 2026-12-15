@@ -227,7 +227,7 @@ test('sanitizeEvents: DEFAULT_EVENT_VALUES defaults (cooldownDays 1, durationMin
   assert.equal(out[0].text, 't'.repeat(200));
 });
 
-test('sanitizeEvents: 50-event cap, cron over 100 chars falls back, numeric effect fields not kept', () => {
+test('sanitizeEvents: 50-event cap, cron over 100 chars falls back, one-shot deltas sanitized', () => {
   const many = Array.from({ length: 55 }, (_, i) => ({ id: `e${i}` }));
   const out = sanitizeEvents(many);
   assert.equal(out.length, 50);
@@ -239,9 +239,15 @@ test('sanitizeEvents: 50-event cap, cron over 100 chars falls back, numeric effe
   const okCron = `0 9 ${Array.from({ length: 44 }, () => '1').join(',')} * *`;
   assert.ok([...okCron].length <= 100);
   assert.equal(sanitizeEvents([{ id: 'b', cron: okCron }])[0].cron, okCron);
-  const eff = sanitizeEvents([{ id: 'c', sleepinessDelta: 10, emotionDeltas: { joy: 0.5 } }]);
-  assert.equal('sleepinessDelta' in eff[0], false, 'sleepinessDelta removed');
-  assert.equal('emotionDeltas' in eff[0], false, 'emotionDeltas removed');
+  const eff = sanitizeEvents([{ id: 'c', sleepinessDelta: 500, emotionDelta: { joy: 5, sadness: -3, calm: 0.9, bogus: 1 } }]);
+  assert.equal(eff[0].sleepinessDelta, 100, 'sleepinessDelta clamped to 100');
+  assert.equal(eff[0].emotionDelta.joy, 1, 'joy clamped to 1');
+  assert.equal(eff[0].emotionDelta.sadness, -1, 'sadness clamped to −1');
+  assert.equal('calm' in eff[0].emotionDelta, false, 'calm is not a delta key');
+  assert.equal('bogus' in eff[0].emotionDelta, false, 'unknown keys dropped');
+  const def = sanitizeEvents([{ id: 'd' }])[0];
+  assert.deepEqual(def.emotionDelta, {}, 'missing delta → empty object');
+  assert.equal(def.sleepinessDelta, 0, 'missing delta → 0');
 });
 
 test('sanitizeEvents: group members whose cron differs from the group head are dropped (order unchanged)', () => {
@@ -300,16 +306,42 @@ test('rollDailyEvents: rolls once at the matching minute, no re-roll in the same
   assert.equal(s4.eventLastMinute.e1, Math.floor((NINE_AM + DAY) / 60000));
 });
 
-test('rollDailyEvents: effect only records text+duration+eventLastHit, does not change sleepiness/emotions', () => {
+test('rollDailyEvents: an event with no deltas records text+duration+eventLastHit without touching variables', () => {
   const s = rollDailyEvents(baseState(), eventCfg, NINE_AM, TZ);
-  assert.equal(s.sleepiness, 0, 'events no longer change sleepiness');
-  assert.deepEqual(s.emotions, DEFAULT_EMOTIONS(), 'events no longer change emotions');
+  assert.equal(s.sleepiness, 0, 'no sleepinessDelta → unchanged');
+  assert.deepEqual(s.emotions, DEFAULT_EMOTIONS(), 'no emotionDelta → unchanged');
   const eff = s.activeEffects[0];
   assert.equal(eff.eventId, 'e1');
   assert.equal(eff.name, 'Event one');
   assert.equal(eff.endsAt, NINE_AM + 480 * 60e3);
   assert.match(eff.id, /^[0-9a-f]{8}-[0-9a-f]{4}-/);
   assert.equal(s.eventLastHit.e1, NINE_AM);
+});
+
+test('rollDailyEvents: a hit applies one-shot emotionDelta and sleepinessDelta directly to the state', () => {
+  const cfg = {
+    randomEventsEnabled: true,
+    randomEvents: [
+      {
+        id: 'boost', name: 'A boost', text: 'Feeling refreshed.', cron: '0 9 * * *',
+        probability: 1, cooldownDays: 1, durationMinutes: 60,
+        emotionDelta: { joy: 0.4, sadness: 0 }, sleepinessDelta: -20,
+      },
+    ],
+  };
+  const start = baseState();
+  const s = rollDailyEvents(start, cfg, NINE_AM, TZ);
+  assert.ok(Math.abs(s.emotions.joy - 0.4 / 1.4) < 1e-9, 'joy share = 0.4/(1 calm + 0.4 joy) after delta + renormalize');
+  assert.ok(Math.abs(Object.values(s.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-9, 'distribution stays normalized');
+  assert.equal(s.eventLastHit.boost, NINE_AM);
+  // sleepiness clamps at 0 from 0 + (-20): use a starting value to see the delta
+  const sleepier = { ...baseState(), sleepiness: 50, sleepinessAt: NINE_AM };
+  const s2 = rollDailyEvents(sleepier, cfg, NINE_AM, TZ);
+  assert.equal(s2.sleepiness, 30, 'sleepinessDelta −20 applied once');
+  assert.equal(s2.sleepinessAt, NINE_AM, 'sleepiness clock anchored at the hit, not regressed');
+  // original state not mutated (pure)
+  assert.equal(start.emotions.joy, 0);
+  assert.equal(sleepier.sleepiness, 50);
 });
 
 test('rollDailyEvents: cooldown — skips day 2, hits again day 3', () => {

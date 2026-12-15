@@ -72,3 +72,14 @@ test('voiceHint: gives a deterministic tendency score, not a sampled probability
     assert.doesNotMatch(voiceHint(50), new RegExp(w));
   }
 });
+
+test('voiceHint: length expectation is fuller when rested, briefer when tired, none in between', () => {
+  const rested = voiceHint(60, 10);
+  const mid = voiceHint(60, 50);
+  const tired = voiceHint(60, 90);
+  assert.match(rested, /fuller, longer voice message/);
+  assert.match(tired, /keep any voice message short and brief/);
+  assert.doesNotMatch(mid, /fuller|short and brief/, 'middle band adds no length guidance');
+  assert.match(rested, /Voice tendency this turn: 60\/100/, 'score line always present');
+  assert.match(tired, /Voice tendency this turn: 60\/100/);
+});

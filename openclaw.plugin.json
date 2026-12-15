@@ -11,7 +11,8 @@
       "psyche_event_query",
       "psyche_config_set",
       "psyche_config_query",
-      "psyche_state_reset"
+      "psyche_state_reset",
+      "psyche_feel"
     ]
   },
   "activation": {
@@ -27,7 +28,7 @@
       },
       "voiceOutput": {
         "type": "boolean",
-        "description": "When true, the injected prompt tells the agent a deterministic voice-tendency score 0..100 derived from its emotion distribution and sleepiness (higher when very happy, sad, or tired). It is a tendency score, not a sampled probability or a command. Set true for agents that have a TTS model configured. Per-agent override via psyche_config_set scope=agent only — it is an agent switch, not a template field."
+        "description": "When true, the injected prompt tells the agent a deterministic voice-tendency score 0..100 derived from its emotion distribution and sleepiness (higher when very happy, sad, or tired), plus a length expectation that is fuller when rested and briefer when tired. It is a tendency score, not a sampled probability or a command. Set true for agents that have a TTS model configured. Per-agent override via psyche_config_set scope=agent only — it is an agent switch, not a template field."
       },
       "whitelist": {
         "type": "array",
@@ -55,11 +56,6 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "updateEnabled": { "type": "boolean" },
-          "debounceMinutes": { "type": "number", "minimum": 0.05, "maximum": 1440 },
-          "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000 },
-          "minConfidence": { "type": "number", "minimum": 0, "maximum": 100, "description": "Confidence threshold 0..100 (percent): below it the inference is ignored." },
-          "minTurns": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Minimum buffered turns before an early emotion update fires; the update otherwise waits out the debounce window (debounceMinutes)." },
           "categories": {
             "type": "array",
             "maxItems": 8,
@@ -86,7 +82,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness added per reply character (0..1; higher = sleepier). The per-hour drift rate is model-owned (state.sleepinessRate), set at each emotion update." }
+          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness added per reply character (0..1; higher = sleepier). The per-hour rate is reported by the agent via psyche_feel (state.sleepinessRate)." }
         }
       },
       "initialSleepiness": {
@@ -111,7 +107,22 @@
             "probability": { "type": "number", "minimum": 0, "maximum": 1, "description": "Chance the event fires at a matching minute (0..1)." },
             "cooldownDays": { "type": "number", "minimum": 0, "maximum": 30 },
             "durationMinutes": { "type": "number", "minimum": 1, "maximum": 1440, "description": "Max lifetime in minutes (default 1440, one day). The effect ends at the next event roll if that comes sooner." },
-            "exclusiveGroup": { "type": "string" }
+            "exclusiveGroup": { "type": "string" },
+            "emotionDelta": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "One-shot additive changes applied on hit to the 7 non-calm emotions (each -1..1); calm is the remainder.",
+              "properties": {
+                "joy": { "type": "number", "minimum": -1, "maximum": 1 },
+                "sadness": { "type": "number", "minimum": -1, "maximum": 1 },
+                "anger": { "type": "number", "minimum": -1, "maximum": 1 },
+                "fear": { "type": "number", "minimum": -1, "maximum": 1 },
+                "disgust": { "type": "number", "minimum": -1, "maximum": 1 },
+                "surprise": { "type": "number", "minimum": -1, "maximum": 1 },
+                "contempt": { "type": "number", "minimum": -1, "maximum": 1 }
+              }
+            },
+            "sleepinessDelta": { "type": "number", "minimum": -100, "maximum": 100, "description": "One-shot sleepiness change applied on hit (-100..100, negative = more awake)." }
           },
           "required": ["name", "text", "cron"]
         }

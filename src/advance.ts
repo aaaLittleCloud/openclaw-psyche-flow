@@ -1,9 +1,10 @@
 /**
  * openclaw-psyche-flow — time-driven agent-state advancement chain.
  *
- * Order: advanceEmotions (exponential decay) → applyEmotionGrowth (model-defined logistic growth)
- * → advanceSleepiness (model-defined rate via state.sleepinessRate) → rollDailyEvents (trigger + text only)
- * → expireEvents (effect expiry). All functions return a new state and never mutate the input.
+ * Order: advanceEmotions (exponential decay) → applyEmotionGrowth (model-reported logistic growth)
+ * → advanceSleepiness (reported rate via state.sleepinessRate) → rollDailyEvents (trigger, text and
+ * one-shot deltas on hit) → expireEvents (effect expiry). All functions return a new state and never
+ * mutate the input.
  */
 import { advanceEmotions, applyEmotionGrowth } from './emotions.js';
 import { advanceSleepiness } from './energy.js';
@@ -13,8 +14,8 @@ import type { AgentState } from './types.js';
 import type { ResolvedConfig } from './config.js';
 
 /**
- * Full advancement (the single entry for provider / before_prompt_build):
- * emotion decay + model-defined growth + model-defined sleepiness rate + random-event roll (trigger only)
+ * Full advancement (the single entry for before_prompt_build):
+ * emotion decay + reported growth + reported sleepiness rate + random-event roll (with one-shot deltas)
  * + effect expiry. Config-override fields fall back to global config via resolveAgentState; the returned
  * state preserves the original override/unset shape (`...state` passthrough) without materializing
  * fallback values as explicit overrides.
@@ -32,7 +33,7 @@ export function advanceAgentState(
   const dtHours = now > state.updatedAt ? (now - state.updatedAt) / 3600e3 : 0;
   const grown = applyEmotionGrowth(advM.values, state.emotionGrowth, dtHours);
 
-  // Sleepiness: the model-defined rate (state.sleepinessRate) is integrated linearly over time.
+  // Sleepiness: the agent-reported rate (state.sleepinessRate) is integrated linearly over time.
   const advE = advanceSleepiness(state, now);
 
   let next: AgentState = {
@@ -43,7 +44,7 @@ export function advanceAgentState(
     sleepinessAt: advE.sleepinessAt,
   };
 
-  // Random events: agent-level switch and list (trigger + text only; the model decides the effect).
+  // Random events: agent-level switch and list (trigger, text and one-shot deltas applied on hit).
   next = rollDailyEvents(
     next,
     { randomEventsEnabled: resolved.randomEventsEnabled, randomEvents: resolved.randomEvents },

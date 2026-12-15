@@ -13,7 +13,25 @@
 import crypto from 'node:crypto';
 import { clamp, num, sanitizeInlineText } from './utils.js';
 import { timeInZone } from './schedule.js';
-import type { RandomEvent, RandomEventsConfigLike, AgentState } from './types.js';
+import { normalizeEmotions, EMOTION_IDS } from './emotions.js';
+import type { RandomEvent, RandomEventsConfigLike, AgentState, EmotionDelta } from './types.js';
+
+/** Per-emotion keys that accept a one-shot delta (all non-calm ids). */
+type DeltaId = keyof EmotionDelta;
+const DELTA_IDS: readonly DeltaId[] = EMOTION_IDS.filter((id): id is DeltaId => id !== 'calm');
+
+/** Sanitize an event's emotion delta: keep finite values for the 7 non-calm ids, clamp each to −1..1. */
+export function sanitizeEmotionDelta(raw: unknown): EmotionDelta {
+  const out: EmotionDelta = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const r = raw as Record<string, unknown>;
+    for (const id of DELTA_IDS) {
+      const v = Number(r[id]);
+      if (Number.isFinite(v)) out[id] = clamp(v, -1, 1);
+    }
+  }
+  return out;
+}
 
 /**
  * probability parsing: an explicit finite number is clamped to 0..1; null/undefined/invalid → default 0.5.
@@ -192,6 +210,8 @@ export function sanitizeEvents(raw: unknown): RandomEvent[] {
       cooldownDays: num(item.cooldownDays, DEFAULT_EVENT_VALUES.cooldownDays, 0, 30),
       durationMinutes: num(item.durationMinutes, DEFAULT_EVENT_VALUES.durationMinutes, 1, 1440),
       exclusiveGroup: group === '' ? '' : [...group].slice(0, 50).join(''),
+      emotionDelta: sanitizeEmotionDelta(item.emotionDelta),
+      sleepinessDelta: num(item.sleepinessDelta, 0, -100, 100),
     });
   }
   // Exclusive-group cron consistency (lenient on disk load): drop members whose cron differs from the group head, order preserved.
@@ -256,7 +276,12 @@ export function validateEventGroups(events: unknown): EventGroupsValidation {
   return null;
 }
 
-/** Record one event's occurrence (text + expiry only; the model decides the emotional/sleepiness effect). */
+/**
+ * Record one event's occurrence: append its active effect (text + expiry) and apply its one-shot
+ * deltas directly to the agent's emotion distribution and sleepiness. Emotion deltas are added to
+ * the 7 non-calm shares and renormalized (calm takes the remainder); the sleepiness delta is added
+ * to the current value, both clamped to their valid ranges.
+ */
 function applyEvent(st: AgentState, ev: RandomEvent, to: number): void {
   st.activeEffects.push({
     eventId: ev.id,
@@ -266,6 +291,27 @@ function applyEvent(st: AgentState, ev: RandomEvent, to: number): void {
     endsAt: to + ev.durationMinutes * 60e3,
   });
   st.eventLastHit[ev.id] = to;
+
+  const hasEmotionDelta = Object.keys(ev.emotionDelta ?? {}).some((k) => (ev.emotionDelta as EmotionDelta)[k as keyof EmotionDelta] !== 0);
+  if (hasEmotionDelta) {
+    const base = st.emotions && typeof st.emotions === 'object' ? st.emotions : {};
+    const next: Record<string, number> = {};
+    for (const id of EMOTION_IDS) next[id] = Number((base as Record<string, unknown>)[id]) || 0;
+    for (const id of DELTA_IDS) {
+      const d = (ev.emotionDelta as EmotionDelta)[id];
+      if (typeof d === 'number' && Number.isFinite(d)) next[id] = Math.max(0, (next[id] ?? 0) + d);
+    }
+    st.emotions = normalizeEmotions(next);
+    // A direct emotion change restarts the decay clock for the new distribution.
+    st.updatedAt = to;
+  }
+  const ds = Number(ev.sleepinessDelta);
+  if (Number.isFinite(ds) && ds !== 0) {
+    const base = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : 0;
+    st.sleepiness = clamp(base + ds, 0, 100);
+    // Anchor after the one-shot change so it is not re-integrated from an older timestamp; never regress on a clock rollback.
+    st.sleepinessAt = Math.max(to, Number.isFinite(Number(st.sleepinessAt)) ? Number(st.sleepinessAt) : to);
+  }
 }
 
 /** Defensive shallow clone of agent state (copies nested containers that will be mutated, keeping rollDailyEvents pure). */

@@ -82,12 +82,15 @@ export function sanitizeTemplateState(raw: unknown): TemplateState | null {
 /** Template persistence wrapper (key is always config:template, never throws). */
 export class TemplateStore {
   private readonly key: string;
+  private readonly onWarn: (message: string) => void;
 
   constructor(
     private readonly backend: KeyedStoreBackend<TemplateState>,
     key = 'config:template',
+    onWarn?: (message: string) => void,
   ) {
     this.key = key;
+    this.onWarn = onWarn ?? ((message) => console.warn(`psyche-flow: ${message}`));
   }
 
   async load(): Promise<TemplateState | null> {
@@ -95,7 +98,7 @@ export class TemplateStore {
       const raw = await this.backend.lookup(this.key);
       return sanitizeTemplateState(raw);
     } catch (error) {
-      console.warn('psyche-flow: template load failed', error);
+      this.onWarn(`template load failed: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }
@@ -104,7 +107,7 @@ export class TemplateStore {
     try {
       await this.backend.register(this.key, template);
     } catch (error) {
-      console.warn('psyche-flow: template persist failed', error);
+      this.onWarn(`template persist failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }
@@ -112,12 +115,15 @@ export class TemplateStore {
 /** Global master schedule persistence wrapper (key is always config:schedule, never throws). */
 export class ScheduleStore {
   private readonly key: string;
+  private readonly onWarn: (message: string) => void;
 
   constructor(
     private readonly backend: KeyedStoreBackend<ScheduleState>,
     key = 'config:schedule',
+    onWarn?: (message: string) => void,
   ) {
     this.key = key;
+    this.onWarn = onWarn ?? ((message) => console.warn(`psyche-flow: ${message}`));
   }
 
   async load(): Promise<ScheduleState | null> {
@@ -125,7 +131,7 @@ export class ScheduleStore {
       const raw = await this.backend.lookup(this.key);
       return sanitizeScheduleState(raw);
     } catch (error) {
-      console.warn('psyche-flow: schedule load failed', error);
+      this.onWarn(`schedule load failed: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }
@@ -134,7 +140,7 @@ export class ScheduleStore {
     try {
       await this.backend.register(this.key, schedule);
     } catch (error) {
-      console.warn('psyche-flow: schedule persist failed', error);
+      this.onWarn(`schedule persist failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }

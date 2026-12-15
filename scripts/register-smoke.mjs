@@ -4,6 +4,7 @@ import entry from "../dist/index.js";
 const hooks = [];
 const tools = [];
 const keyedStores = [];
+const logs = [];
 let disposeFn = null;
 
 const fakeStore = {
@@ -12,9 +13,17 @@ const fakeStore = {
   registerIfAbsent: async () => true,
 };
 
+const logger = {
+  debug: (message) => logs.push(["debug", message]),
+  info: (message) => logs.push(["info", message]),
+  warn: (message) => logs.push(["warn", message]),
+  error: (message) => logs.push(["error", message]),
+};
+
 const api = {
   pluginConfig: { whitelist: ["main"] },
   registrationMode: "full",
+  logger,
   on: (name, handler) => hooks.push({ name, handler }),
   registerTool: (tool) => {
     if (typeof tool === 'function') {
@@ -78,7 +87,7 @@ console.log("keyedStores:", keyedStores.map((s) => `${s.namespace}/${s.maxEntrie
 const expectHooks = ["before_prompt_build", "agent_end"];
 const expectTools = [
   "psyche_config_query", "psyche_config_set", "psyche_event_query", "psyche_event_set",
-  "psyche_schedule_query", "psyche_schedule_set", "psyche_state_reset",
+  "psyche_feel", "psyche_schedule_query", "psyche_schedule_set", "psyche_state_reset",
 ];
 const hooksOk = expectHooks.every((h) => hooks.some((x) => x.name === h));
 const toolsOk = expectTools.every((t) => names.includes(t));
@@ -133,10 +142,15 @@ try {
   console.error("RUNTIME SMOKE: hook/tool invocation threw", error);
 }
 
-if (hooksOk && toolsOk && storeOk && injectOk && endOk && toolOk && cliMetaOk && disposeOk) {
+// Registration + hook runs should emit debug (stage entered/appended) and info (registration/template/drain).
+const logLevels = [...new Set(logs.map(([level]) => level))];
+const logOk = logLevels.includes("debug") && logLevels.includes("info");
+console.log("log levels:", logLevels.join(", "));
+
+if (hooksOk && toolsOk && storeOk && injectOk && endOk && toolOk && cliMetaOk && disposeOk && logOk) {
   console.log("SMOKE: PASS");
   process.exit(0);
 } else {
-  console.error("SMOKE: FAIL", { hooksOk, toolsOk, storeOk, injectOk, endOk, toolOk, cliMetaOk, disposeOk });
+  console.error("SMOKE: FAIL", { hooksOk, toolsOk, storeOk, injectOk, endOk, toolOk, cliMetaOk, disposeOk, logOk });
   process.exit(1);
 }

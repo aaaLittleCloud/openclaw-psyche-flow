@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   EMOTION_IDS, EMOTION_NAMES, DEFAULT_EMOTIONS, sanitizeEmotionConfig,
   advanceEmotions, normalizeEmotions, applyEmotionGrowth, topEmotions,
-  parseConfidence,
 } from '../src/emotions.ts';
 
 const H = 3600e3;
@@ -27,14 +26,11 @@ test('EMOTION_IDS / EMOTION_NAMES / DEFAULT_EMOTIONS: 8 kinds, fully calm, sum t
   assert.notStrictEqual(DEFAULT_EMOTIONS(), DEFAULT_EMOTIONS());
 });
 
-test('sanitizeEmotionConfig: default/non-object → §2 full defaults (no blend field)', () => {
+test('sanitizeEmotionConfig: default/non-object → 8 categories (no update-param fields)', () => {
   const out = sanitizeEmotionConfig(null);
-  assert.equal(out.updateEnabled, true);
-  assert.equal(out.debounceMinutes, 2);
-  assert.equal(out.timeoutMs, 8000);
-  assert.equal(out.minConfidence, 50);
-  assert.equal(out.minTurns, 3);
-  assert.equal('blend' in out, false, 'blend field removed');
+  assert.deepEqual(Object.keys(out), ['categories'], 'only categories remain');
+  assert.equal('updateEnabled' in out, false);
+  assert.equal('minTurns' in out, false);
   assert.deepEqual(out.categories, [
     { id: 'joy', name: 'Joy', halfLifeHours: 4 },
     { id: 'sadness', name: 'Sadness', halfLifeHours: 6 },
@@ -47,9 +43,9 @@ test('sanitizeEmotionConfig: default/non-object → §2 full defaults (no blend 
   ]);
 });
 
-test('sanitizeEmotionConfig: numeric clamping and partial categories override (calm always null, no baseline field)', () => {
+test('sanitizeEmotionConfig: numeric clamping and partial categories override (calm always null)', () => {
   const out = sanitizeEmotionConfig({
-    updateEnabled: 'x', debounceMinutes: 0, timeoutMs: 1,
+    updateEnabled: 'x', debounceMinutes: 0, minTurns: 9,
     categories: [
       { id: 'joy', halfLifeHours: 0 },
       { id: 'calm', halfLifeHours: 9, name: 'Serene' },
@@ -57,62 +53,13 @@ test('sanitizeEmotionConfig: numeric clamping and partial categories override (c
       null,
     ],
   });
-  assert.equal(out.updateEnabled, true);
-  assert.equal(out.debounceMinutes, 0.05); // lower bound relaxed to 0.05 (0 gets clamped)
-  assert.equal(out.timeoutMs, 1000);
   assert.equal(out.categories.length, 8);
-  const joy = out.categories.find((c) => c.id === 'joy');
-  assert.equal(joy.halfLifeHours, 0.1);
+  assert.equal(out.categories.find((c) => c.id === 'joy').halfLifeHours, 0.1);
   const calm = out.categories.find((c) => c.id === 'calm');
   assert.equal(calm.halfLifeHours, null);
   assert.equal(calm.name, 'Serene');
-  // unknown ids dropped, missing ids filled with defaults
   assert.equal(out.categories.some((c) => c.id === 'xxx'), false);
   assert.equal(out.categories.find((c) => c.id === 'anger').halfLifeHours, 1.5);
-});
-
-test('sanitizeEmotionConfig: debounceMinutes lower bound 0.05 (sub-minute debounce for test mode)', () => {
-  assert.equal(sanitizeEmotionConfig({ debounceMinutes: 0.05 }).debounceMinutes, 0.05);
-  assert.equal(sanitizeEmotionConfig({ debounceMinutes: 0.01 }).debounceMinutes, 0.05);
-  assert.equal(sanitizeEmotionConfig({ debounceMinutes: 100000 }).debounceMinutes, 1440);
-  assert.equal(sanitizeEmotionConfig({ debounceMinutes: 2.5 }).debounceMinutes, 2.5);
-  assert.equal(sanitizeEmotionConfig({ debounceMinutes: 'x' }).debounceMinutes, 2);
-  assert.equal(sanitizeEmotionConfig(null).debounceMinutes, 2);
-});
-
-test('sanitizeEmotionConfig: minConfidence 0..100 default 50', () => {
-  assert.equal(sanitizeEmotionConfig(null).minConfidence, 50);
-  assert.equal(sanitizeEmotionConfig({ minConfidence: 0 }).minConfidence, 0);
-  assert.equal(sanitizeEmotionConfig({ minConfidence: 50 }).minConfidence, 50);
-  assert.equal(sanitizeEmotionConfig({ minConfidence: 100 }).minConfidence, 100);
-  assert.equal(sanitizeEmotionConfig({ minConfidence: 101 }).minConfidence, 100);
-  assert.equal(sanitizeEmotionConfig({ minConfidence: -5 }).minConfidence, 0);
-  assert.equal(sanitizeEmotionConfig({ minConfidence: 'x' }).minConfidence, 50);
-});
-
-test('sanitizeEmotionConfig: minTurns 1..50 default 3', () => {
-  assert.equal(sanitizeEmotionConfig(null).minTurns, 3);
-  assert.equal(sanitizeEmotionConfig({ minTurns: 1 }).minTurns, 1);
-  assert.equal(sanitizeEmotionConfig({ minTurns: 50 }).minTurns, 50);
-  assert.equal(sanitizeEmotionConfig({ minTurns: 0 }).minTurns, 1);
-  assert.equal(sanitizeEmotionConfig({ minTurns: 100 }).minTurns, 50);
-  assert.equal(sanitizeEmotionConfig({ minTurns: 'x' }).minTurns, 3);
-  assert.equal(sanitizeEmotionConfig({ minTurns: 2.6 }).minTurns, 3);
-});
-
-test('parseConfidence: 0..100 clamp, invalid → 0', () => {
-  assert.equal(parseConfidence(0), 0);
-  assert.equal(parseConfidence(50), 50);
-  assert.equal(parseConfidence(100), 100);
-  assert.equal(parseConfidence(101), 100);
-  assert.equal(parseConfidence(-3), 0);
-  assert.equal(parseConfidence(12.7), 12.7);
-  assert.equal(parseConfidence('60'), 60);
-  assert.equal(parseConfidence('x'), 0);
-  assert.equal(parseConfidence(null), 0);
-  assert.equal(parseConfidence(undefined), 0);
-  assert.equal(parseConfidence(NaN), 0);
-  assert.equal(parseConfidence(Infinity), 0);
 });
 
 test('advanceEmotions: non-calm emotions decay exponentially by half-life to 0 (no baseline)', () => {

@@ -10,9 +10,37 @@ import { renderInjection } from "./src/injection.js";
 import { authorizeInjection, type AgentContextLike } from "./src/whitelist.js";
 import { advanceAgentState } from "./src/advance.js";
 import { advanceSleepiness, drainForReply } from "./src/energy.js";
-import { scheduleEmotionUpdate } from "./src/emotion-update.js";
 import { createTools } from "./src/tools.js";
 import type { AgentState } from "./src/types.js";
+
+/** Host log surface exposed by the SDK (debug is optional in PluginLogger). */
+interface LogSink {
+  debug?: (message: string) => void;
+  info?: (message: string) => void;
+  warn?: (message: string) => void;
+  error?: (message: string) => void;
+}
+
+/** Wrap the host logger so logging can never break registration or a hook (the host may omit it). */
+function makeLog(sink?: LogSink) {
+  const emit = (level: keyof LogSink, message: string): void => {
+    try {
+      sink?.[level]?.call(sink, `psyche-flow: ${message}`);
+    } catch {
+      // Logging is best-effort; a broken host logger must not take down the plugin.
+    }
+  };
+  return {
+    debug: (message: string) => emit("debug", message),
+    info: (message: string) => emit("info", message),
+    warn: (message: string) => emit("warn", message),
+    error: (message: string) => emit("error", message),
+  };
+}
+
+/** Error to single-line text: the SDK logger takes one string, not console-style varargs. */
+const errText = (error: unknown): string =>
+  error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 
 /** Best-effort extraction of plain text from an arbitrary message. */
 function textOf(content: unknown): string {
@@ -27,24 +55,21 @@ function textOf(content: unknown): string {
 }
 
 /**
- * Pull all user/assistant text from agent_end's messages (used for sleepiness drain and emotion update).
- * Every message of each role is CONCATENATED (newline-joined), not overwritten — so a multi-turn run
- * keeps the whole exchange instead of only the last message of each role.
+ * Pull all assistant text from agent_end's messages (used for sleepiness drain).
+ * Every assistant message is CONCATENATED (newline-joined), not overwritten — so a multi-turn run
+ * drains by the whole reply length instead of only the last message.
  */
-function extractExchange(messages: unknown): { userText: string; assistantText: string } {
-  const userParts: string[] = [];
-  const assistantParts: string[] = [];
+function extractAssistantText(messages: unknown): string {
+  const parts: string[] = [];
   const list = Array.isArray(messages) ? messages : [];
   for (const m of list) {
     if (!m || typeof m !== "object") continue;
     const o = m as Record<string, unknown>;
-    const role = typeof o.role === "string" ? o.role : "";
+    if (o.role !== "assistant") continue;
     const text = textOf(o.content);
-    if (text === "") continue;
-    if (role === "user") userParts.push(text);
-    else if (role === "assistant") assistantParts.push(text);
+    if (text !== "") parts.push(text);
   }
-  return { userText: userParts.join("\n"), assistantText: assistantParts.join("\n") };
+  return parts.join("\n");
 }
 
 /** Graceful-shutdown flush budget (ms): wider than the per-write timeout so flushAll can also await
@@ -57,12 +82,16 @@ export default definePluginEntry({
   description:
     "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a daily schedule and cron random events.",
   register(api) {
+    const log = makeLog(api.logger);
     try {
       // During "cli-metadata" registration the host intentionally isolates the runtime (it is scanning
       // plugin CLI metadata). We contribute no CLI commands, so return before touching api.runtime —
       // otherwise this registration throws and the plugin stays dormant (the "runtime is intentionally
       // unavailable during cli-metadata registration" log line).
-      if (api.registrationMode === "cli-metadata") return;
+      if (api.registrationMode === "cli-metadata") {
+        log.debug("registration skipped in cli-metadata mode");
+        return;
+      }
 
       // Per-registration dedup for agent_end: a given runId is handled only once (channel-backed paths
       // may re-dispatch). Scoped to this registration so a re-register starts with a clean window.
@@ -86,7 +115,7 @@ export default definePluginEntry({
         namespace: "psyche-flow",
         maxEntries: 64,
       });
-      const store = new AgentStateStore(backend, () => config);
+      const store = new AgentStateStore(backend, () => config, undefined, (message) => log.warn(message));
       // Graceful shutdown: set() is fire-and-forget, so without this the very last state write before
       // the host tears the runtime down (quit/reload/session replacement) could be lost. flushAll()
       // gives the in-flight drain loops a bounded chance to settle their pending writes. The callback
@@ -99,14 +128,14 @@ export default definePluginEntry({
         namespace: "psyche-flow-template",
         maxEntries: 8,
       });
-      const templateStore = new TemplateStore(templateBackend);
+      const templateStore = new TemplateStore(templateBackend, 'config:template', (message) => log.warn(message));
       // The global master schedule is persisted separately from the template, so scheduleSet
       // scope=global never rewrites the whole template.
       const scheduleBackend = api.runtime.state.openKeyedStoreV2<ScheduleState>({
         namespace: "psyche-flow-schedule",
         maxEntries: 8,
       });
-      const scheduleStore = new ScheduleStore(scheduleBackend);
+      const scheduleStore = new ScheduleStore(scheduleBackend, 'config:schedule', (message) => log.warn(message));
       // Overlay the persisted template + schedule onto config once their async load completes; both hooks
       // await it first to avoid using an un-overlaid config on the first round. The load is lazy — it only
       // starts on the first hook invocation (a live agent runtime), so short-lived host runs (CLI discovery
@@ -124,6 +153,7 @@ export default definePluginEntry({
               merged.scheduleItems = persistedSchedule.items;
             }
             config = resolveConfig(merged);
+            log.info("persisted template and schedule loaded; config overlaid");
           })();
         }
         return templateReady;
@@ -131,6 +161,7 @@ export default definePluginEntry({
 
       // 3. before_prompt_build: inject the dynamic state block (fail-closed).
       api.on("before_prompt_build", async (_event, ctx) => {
+        log.debug("before_prompt_build: stage entered");
         await ensureTemplateReady();
         const agentCtx: AgentContextLike = {
           agentId: ctx.agentId,
@@ -138,7 +169,10 @@ export default definePluginEntry({
           inputProvenance: ctx.inputProvenance as AgentContextLike["inputProvenance"],
         };
         const decision = authorizeInjection(agentCtx, config);
-        if (!decision.allowed || !decision.agentId) return;
+        if (!decision.allowed || !decision.agentId) {
+          log.warn(`before_prompt_build: injection not authorized for session ${ctx.sessionKey ?? "unknown"}`);
+          return;
+        }
 
         const now = Date.now();
         const key = decision.agentId;
@@ -156,17 +190,23 @@ export default definePluginEntry({
         // workspace files (e.g. AGENTS.md). The behavioral instruction already lives inside the
         // dynamic block (renderInjection's instructionText), so appendContext is the only field needed.
         const dynamic = renderInjection(next, [...config.scheduleItems, ...next.scheduleItems], now, config);
+        log.debug(`before_prompt_build: appended ${[...dynamic].length} chars for agent ${key}`);
         return { appendContext: dynamic };
       });
 
-      // 4. agent_end: sleepiness drain + buffered/awaited emotion auto-update (idempotent per runId).
+      // 4. agent_end: sleepiness drain by reply length (idempotent per runId). Emotion and sleepiness
+      // rates are reported by the model through psyche_feel, which it calls in the same turn it replies.
       api.on("agent_end", async (event, ctx) => {
+        log.debug("agent_end: stage entered");
         await ensureTemplateReady();
 
         // Idempotent dedup: a given runId's agent_end is handled only once (channel-backed paths may re-dispatch).
         const runId = event.runId ?? ctx.runId;
         if (runId) {
-          if (seenRuns.has(runId)) return;
+          if (seenRuns.has(runId)) {
+            log.debug(`agent_end: duplicate run ${runId} skipped`);
+            return;
+          }
           seenRuns.add(runId);
           // Bounded fallback: evict the single oldest runId (FIFO) so the set never grows unbounded and
           // the dedup window stays a stable ~256 most-recent runs instead of dropping a whole 128 batch.
@@ -182,70 +222,38 @@ export default definePluginEntry({
           inputProvenance: ctx.inputProvenance as AgentContextLike["inputProvenance"],
         };
         const decision = authorizeInjection(agentCtx, config);
-        if (!decision.allowed || !decision.agentId) return;
+        if (!decision.allowed || !decision.agentId) {
+          log.warn(`agent_end: injection not authorized for session ${ctx.sessionKey ?? "unknown"}`);
+          return;
+        }
 
-        const { userText, assistantText } = extractExchange(event.messages);
+        const assistantText = extractAssistantText(event.messages);
+        if (assistantText === "") {
+          log.debug("agent_end: no assistant text, skip drain");
+          return;
+        }
         try {
           const now = Date.now();
           const key = decision.agentId as string;
-
-          if (assistantText !== "") {
-            // Serialize the read-modify-write for a given agent to avoid clobbering the emotion auto-update.
-            await store.withAgentLock(key, async () => {
-              const s = await store.get(key);
-              // First advance sleepiness to the current moment by the model-defined rate, then drain by
-              // reply length (mirrors the original agent_end).
-              const resolved = resolveAgentState(s, config);
-              const advE = advanceSleepiness(s, now);
-              s.sleepiness = advE.sleepiness;
-              s.sleepinessAt = advE.sleepinessAt;
-              s.sleepiness = drainForReply(s, resolved.sleepinessCfg, [...assistantText].length);
-              // Anchor after the drain; never regress below the advance result on a system-clock rollback.
-              s.sleepinessAt = Math.max(now, advE.sleepinessAt);
-              await store.set(key, s);
-            });
-          }
-          // Failed rounds skip the emotion update (the sleepiness drain already ran against the actual reply text);
-          // only successful, non-empty rounds buffer an exchange for inference.
-          if (event.success === false) return;
-          // Clip each role to ≤1000 characters per exchange; the full reply length still feeds the drain above.
-          const userClip = [...userText].slice(0, 1000).join("");
-          const assistantClip = [...assistantText].slice(0, 1000).join("");
-          const exchange = userClip === "" ? assistantClip : `${userClip}\n${assistantClip}`;
-          if (exchange !== "") {
-            // Buffer this successful exchange; scheduleEmotionUpdate drains the whole debounce window (or fires
-            // early once enough turns accumulate via minTurns). Serialized with the other writes for this agent.
-            // Skipped entirely when the emotion auto-update is disabled (no point buffering a buffer that never drains).
-            await store.withAgentLock(key, async () => {
-              const s = await store.get(key);
-              if (resolveAgentState(s, config).emotionUpdate.updateEnabled !== true) return;
-              if (!Array.isArray(s.pendingExchange)) s.pendingExchange = [];
-              s.pendingExchange.push({ at: now, text: exchange });
-              if (s.pendingExchange.length > 50) s.pendingExchange = s.pendingExchange.slice(-50);
-              await store.set(key, s);
-            });
-          }
-          // Awaited (not fire-and-forget): subagent.complete is request-scoped and is rejected once the
-          // agent_end hook returns and the host closes its async work scope. The 8s timeout keeps it bounded.
-          await scheduleEmotionUpdate(
-            store,
-            () => config,
-            (params) =>
-              api.runtime.subagent.complete({
-                agentId: params.agentId,
-                message: params.message,
-                extraSystemPrompt: params.extraSystemPrompt,
-                timeoutMs: params.timeoutMs,
-                signal: params.signal,
-              }),
-            key,
-          );
+          await store.withAgentLock(key, async () => {
+            const s = await store.get(key);
+            const resolved = resolveAgentState(s, config);
+            // Advance sleepiness to now by the reported rate, then drain by reply length.
+            const advE = advanceSleepiness(s, now);
+            s.sleepiness = advE.sleepiness;
+            s.sleepinessAt = advE.sleepinessAt;
+            s.sleepiness = drainForReply(s, resolved.sleepinessCfg, [...assistantText].length);
+            // Anchor after the drain; never regress below the advance result on a system-clock rollback.
+            s.sleepinessAt = Math.max(now, advE.sleepinessAt);
+            await store.set(key, s);
+          });
+          log.info(`agent_end: sleepiness drained for agent ${decision.agentId}`);
         } catch (error) {
-          console.warn("psyche-flow: agent_end handling failed", error);
+          log.warn(`agent_end handling failed: ${errText(error)}`);
         }
       });
 
-      // 5. Seven model tools (factory form: identity comes from the host's trusted toolContext, never from model params).
+      // 5. Model tools (factory form: identity comes from the host's trusted toolContext, never from model params).
       const deps = {
         store,
         getConfig: () => config,
@@ -263,8 +271,9 @@ export default definePluginEntry({
         ((toolContext: AgentContextLike) => createTools(deps, toolContext)) as never,
         { optional: false },
       );
+      log.info("registration complete: stores opened, hooks and tools registered");
     } catch (error) {
-      console.warn("psyche-flow: registration failed; plugin stays dormant", error);
+      log.error(`registration failed; plugin stays dormant: ${errText(error)}`);
     }
   },
 });

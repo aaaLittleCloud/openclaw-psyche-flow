@@ -3,38 +3,29 @@
  *
  * Persona, memory and episodic data are handled by OpenClaw's SOUL.md / memory-core, not here.
  *
- * "Config-override" fields (sleepinessCfg / timezone / budgetChars / refreshMinutes / emotionUpdate /
+ * "Config-override" fields (sleepinessCfg / timezone / budgetChars / refreshMinutes /
  * emotionCategories / randomEvents / randomEventsEnabled / voiceOutput) default to
  * not persisted (unset); they are only written after an agent explicitly overrides them via
  * config_set scope=agent, and on read resolveAgentState(state, config) falls back to global values.
  * The sanitize functions never throw and never mutate their input.
  */
 import crypto from 'node:crypto';
-import { clamp, num, sanitizeInlineText } from './utils.js';
+import { clamp, sanitizeInlineText } from './utils.js';
 import {
   DEFAULT_EMOTIONS, normalizeEmotions, sanitizeEmotionConfig, EMOTION_IDS,
-  type EmotionUpdateCfg, type EmotionCategory,
+  type EmotionCategory,
 } from './emotions.js';
 import { sanitizeSleepinessCfg, sanitizeSleepinessRate, type SleepinessCfg } from './energy.js';
 import { sanitizeScheduleItems, isValidTimezone } from './schedule.js';
 import { sanitizeEvents } from './events.js';
 import type { ResolvedConfig } from './config.js';
-import type { AgentState, RandomEvent, ActiveEffect, MoodHistoryEntry, PendingExchange } from './types.js';
+import type { AgentState, RandomEvent, ActiveEffect, MoodHistoryEntry } from './types.js';
 
-/** Initial sleepiness (0 = fully awake; subsequent drift is model-defined via state.sleepinessRate). */
+/** Initial sleepiness (0 = fully awake; subsequent drift is model-reported via state.sleepinessRate). */
 const DEFAULT_SLEEPINESS = 0;
 
-/** Initial sleepiness rate (per hour, negative = recover); the model sets it at each emotion update. */
+/** Initial sleepiness rate (per hour, negative = recover); the agent reports it via psyche_feel. */
 const DEFAULT_SLEEPINESS_RATE = 0;
-
-/** Agent-level emotion-update parameter defaults (used as sanitize fallback; aligned with global emotions defaults). */
-const DEFAULT_EMOTION_UPDATE: EmotionUpdateCfg = {
-  updateEnabled: true,
-  debounceMinutes: 2,
-  timeoutMs: 8000,
-  minConfidence: 50,
-  minTurns: 3,
-};
 
 /**
  * Default agent-state factory (updatedAt/sleepinessAt share the same instant; emotions = fully calm,
@@ -42,7 +33,7 @@ const DEFAULT_EMOTION_UPDATE: EmotionUpdateCfg = {
  * fall back to global config on read. When config is given, a new agent inherits its template's
  * initial sleepiness (initialSleepiness) only — the emotion distribution always starts fully calm
  * (calm = 1, every other emotion 0) and the sleepiness rate starts at 0 (steady); the agent's own
- * schedule (scheduleItems) starts empty. Sleepiness recovery is model-driven, not a built-in type table.
+ * schedule (scheduleItems) starts empty. Sleepiness recovery is agent-reported, not a built-in type table.
  */
 export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | null): AgentState {
   const now = Date.now();
@@ -51,15 +42,12 @@ export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | nu
     version: 1,
     agentId: String(agentId ?? ''),
     updatedAt: now,
-    resetEpoch: 0,
     sleepiness: cfg ? cfg.initialSleepiness : DEFAULT_SLEEPINESS,
     sleepinessAt: now,
     sleepinessRate: DEFAULT_SLEEPINESS_RATE,
     emotionGrowth: {},
     emotions: DEFAULT_EMOTIONS(),
-    lastMoodUpdate: { at: 0, reason: '' },
     moodHistory: [],
-    pendingExchange: [],
     activeEffects: [],
     eventLastHit: {},
     eventLastMinute: {},
@@ -67,7 +55,7 @@ export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | nu
   };
 }
 
-/** Sanitize the model-defined per-hour emotion growth map: keep only the 8 emotion keys, clamp 0..1, drop calm (no growth param). */
+/** Sanitize the agent-reported per-hour emotion growth map: keep only the 8 emotion keys, clamp 0..1, drop calm (no growth param). */
 export function sanitizeGrowth(raw: unknown): Record<string, number> {
   const out: Record<string, number> = {};
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -78,18 +66,6 @@ export function sanitizeGrowth(raw: unknown): Record<string, number> {
     }
   }
   return out;
-}
-
-/** Sanitize agent-level emotion-update params (invalid values fall back to the template). */
-function sanitizeEmotionUpdateCfg(raw: unknown, fallback: EmotionUpdateCfg): EmotionUpdateCfg {
-  const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
-  return {
-    updateEnabled: typeof r.updateEnabled === 'boolean' ? r.updateEnabled : fallback.updateEnabled,
-    debounceMinutes: num(r.debounceMinutes, fallback.debounceMinutes, 0.05, 1440),
-    timeoutMs: Math.round(num(r.timeoutMs, fallback.timeoutMs, 1000, 60000)),
-    minConfidence: num(r.minConfidence, fallback.minConfidence, 0, 100),
-    minTurns: Math.round(num(r.minTurns, fallback.minTurns, 1, 50)),
-  };
 }
 
 /**
@@ -121,9 +97,6 @@ export function sanitizeAgentState(raw: unknown): AgentState {
     : undefined;
   const refreshMinutes = r.refreshMinutes !== undefined && Number.isFinite(Number(r.refreshMinutes))
     ? Math.round(clamp(Number(r.refreshMinutes), 1, 60))
-    : undefined;
-  const emotionUpdate = r.emotionUpdate !== undefined
-    ? sanitizeEmotionUpdateCfg(r.emotionUpdate, DEFAULT_EMOTION_UPDATE)
     : undefined;
   const emotionCategories = r.emotionCategories !== undefined
     ? sanitizeEmotionConfig({ categories: r.emotionCategories }).categories
@@ -179,41 +152,16 @@ export function sanitizeAgentState(raw: unknown): AgentState {
   }
   moodHistory.sort((a, b) => b.at - a.at);
 
-  const pendingExchange: PendingExchange[] = [];
-  if (Array.isArray(r.pendingExchange)) {
-    for (const item of r.pendingExchange as Array<Record<string, unknown>>) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-      const at = Number(item.at);
-      if (!Number.isFinite(at) || at <= 0) continue;
-      const text = typeof item.text === 'string' ? item.text.trim().slice(0, 2000) : '';
-      if (text === '') continue;
-      pendingExchange.push({ at, text });
-    }
-  }
-  pendingExchange.sort((a, b) => a.at - b.at);
-
   const out: AgentState = {
     version: 1,
     agentId: typeof r.agentId === 'string' ? r.agentId : fallback.agentId,
     updatedAt: Number.isFinite(r.updatedAt) ? Number(r.updatedAt) : now,
-    resetEpoch: Number.isInteger(r.resetEpoch) && Number(r.resetEpoch) >= 0 ? Number(r.resetEpoch) : 0,
     sleepiness,
     sleepinessAt,
     sleepinessRate,
     emotionGrowth,
     emotions: normalizeEmotions(r.emotions),
-    lastMoodUpdate: {
-      at: (r.lastMoodUpdate && typeof r.lastMoodUpdate === 'object' && !Array.isArray(r.lastMoodUpdate)
-        && Number.isFinite((r.lastMoodUpdate as Record<string, unknown>).at) && Number((r.lastMoodUpdate as Record<string, unknown>).at) > 0)
-        ? Number((r.lastMoodUpdate as Record<string, unknown>).at)
-        : 0,
-      reason: (r.lastMoodUpdate && typeof r.lastMoodUpdate === 'object' && !Array.isArray(r.lastMoodUpdate)
-        && typeof (r.lastMoodUpdate as Record<string, unknown>).reason === 'string')
-        ? String((r.lastMoodUpdate as Record<string, unknown>).reason).trim().slice(0, 200)
-        : '',
-    },
     moodHistory: moodHistory.slice(0, 10),
-    pendingExchange: pendingExchange.slice(-50),
     activeEffects,
     eventLastHit,
     eventLastMinute,
@@ -225,7 +173,6 @@ export function sanitizeAgentState(raw: unknown): AgentState {
   if (timezone !== undefined) out.timezone = timezone;
   if (budgetChars !== undefined) out.budgetChars = budgetChars;
   if (refreshMinutes !== undefined) out.refreshMinutes = refreshMinutes;
-  if (emotionUpdate !== undefined) out.emotionUpdate = emotionUpdate;
   if (emotionCategories !== undefined) out.emotionCategories = emotionCategories;
   if (randomEvents !== undefined) out.randomEvents = randomEvents;
   if (randomEventsEnabled !== undefined) out.randomEventsEnabled = randomEventsEnabled;
@@ -240,7 +187,6 @@ export interface ResolvedAgentState extends AgentState {
   timezone: string;
   budgetChars: number;
   refreshMinutes: number;
-  emotionUpdate: EmotionUpdateCfg;
   emotionCategories: EmotionCategory[];
   randomEvents: RandomEvent[];
   randomEventsEnabled: boolean;
@@ -260,13 +206,6 @@ export function resolveAgentState(state: AgentState, config: ResolvedConfig): Re
     timezone: state.timezone ?? config.timezone,
     budgetChars: state.budgetChars ?? config.budgetChars,
     refreshMinutes: state.refreshMinutes ?? config.refreshMinutes,
-    emotionUpdate: state.emotionUpdate ?? {
-      updateEnabled: config.emotions.updateEnabled,
-      debounceMinutes: config.emotions.debounceMinutes,
-      timeoutMs: config.emotions.timeoutMs,
-      minConfidence: config.emotions.minConfidence,
-      minTurns: config.emotions.minTurns,
-    },
     emotionCategories: state.emotionCategories ?? config.emotions.categories,
     randomEvents: state.randomEvents ?? config.randomEvents,
     randomEventsEnabled: state.randomEventsEnabled ?? config.randomEventsEnabled,

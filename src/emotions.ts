@@ -68,34 +68,9 @@ function resolveCategories(categories: unknown): Record<EmotionId, number | null
   return map;
 }
 
-/** Parse a model confidence value (finite number 0..100, clamped; invalid input → 0). */
-export function parseConfidence(v: unknown): number {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return 0;
-  return Math.min(100, Math.max(0, n));
-}
-
-/**
- * Sanitize emotion config → the full structure:
- * {updateEnabled, debounceMinutes 0.05..1440, timeoutMs 1000..60000,
- *  minConfidence 0..100 default 50, categories[8 items, EMOTION_IDS order, missing uses default; calm.halfLifeHours always null]}.
- */
+/** Sanitized emotion config: the 8 display names and decay half-lives (EMOTION_IDS order). */
 export interface EmotionConfig {
-  updateEnabled: boolean;
-  debounceMinutes: number;
-  timeoutMs: number;
-  minConfidence: number;
-  minTurns: number;
   categories: EmotionCategory[];
-}
-
-/** Agent-level emotion-update params (without categories; category config lives in AgentState.emotionCategories). */
-export interface EmotionUpdateCfg {
-  updateEnabled: boolean;
-  debounceMinutes: number;
-  timeoutMs: number;
-  minConfidence: number;
-  minTurns: number;
 }
 
 export function sanitizeEmotionConfig(raw: unknown): EmotionConfig {
@@ -129,14 +104,7 @@ export function sanitizeEmotionConfig(raw: unknown): EmotionConfig {
   } else {
     categories = DEFAULT_CATEGORIES.map((c) => ({ ...c }));
   }
-  return {
-    updateEnabled: typeof r.updateEnabled === 'boolean' ? r.updateEnabled : true,
-    debounceMinutes: num(r.debounceMinutes, 2, 0.05, 1440),
-    timeoutMs: Math.round(num(r.timeoutMs, 8000, 1000, 60000)),
-    minConfidence: num(r.minConfidence, 50, 0, 100),
-    minTurns: Math.round(num(r.minTurns, 3, 1, 50)),
-    categories,
-  };
+  return { categories };
 }
 
 /**
@@ -160,7 +128,7 @@ export function normalizeEmotions(values: unknown): EmotionMap {
 }
 
 /**
- * Psychology growth model: each non-calm emotion grows toward saturation at a model-defined hourly rate.
+ * Psychology growth model: each non-calm emotion grows toward saturation at an agent-reported hourly rate.
  * p ← p + rate·(1 − p)·Δt — fast when the emotion is low (activating away from calm), slow as it
  * approaches 1 (saturation). calm has no growth parameter (it is the remainder) and only shrinks as
  * non-calm emotions grow. Output is renormalized so the 8 values still sum to 1. Pure, never throws.

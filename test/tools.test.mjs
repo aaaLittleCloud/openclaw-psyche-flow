@@ -19,7 +19,7 @@ function makeStore(cfg) {
 
 const CTX = { agentId: 'main', sessionKey: 'agent:main' };
 
-test('configSet scope=agent changing emotions.updateEnabled does not lose custom categories', async () => {
+test('configSet scope=agent partial emotions patch keeps custom categories', async () => {
   const cfg = resolveConfig({
     whitelist: ['main'],
     emotions: { categories: [{ id: 'joy', name: 'Joy', halfLifeHours: 2 }] },
@@ -32,14 +32,13 @@ test('configSet scope=agent changing emotions.updateEnabled does not lose custom
     CTX,
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotions: { updateEnabled: false } } });
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotions: { categories: [{ id: 'joy', name: 'Joy', halfLifeHours: 2 }] } } });
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
-  assert.equal(st.emotionUpdate.updateEnabled, false);
   assert.equal(st.emotionCategories.find((c) => c.id === 'joy').halfLifeHours, 2, 'custom halfLifeHours should not be reset to default 4');
 });
 
-test('configSet scope=agent changing emotions.minTurns persists to the agent', async () => {
+test('configSet: removed background-update params inside emotions are ignored', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   await store.set('main', defaultAgentState('main', cfg));
@@ -49,10 +48,11 @@ test('configSet scope=agent changing emotions.minTurns persists to the agent', a
     CTX,
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotions: { minTurns: 7 } } });
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotions: { minTurns: 7, debounceMinutes: 0.5 } } });
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
-  assert.equal(st.emotionUpdate.minTurns, 7, 'minTurns should persist with the emotions override');
+  assert.equal('emotionUpdate' in st, false, 'no emotionUpdate field is created');
+  assert.equal(st.emotionCategories.length, 8, 'categories fall back to the 8 defaults');
 });
 
 test('configSet: scheduleTypes removed, ignored as unknown key and reported', async () => {
@@ -283,47 +283,28 @@ test('configSet scope=agent initialSleepiness ignored (no longer a legacy alias 
   assert.equal(mem.get('agent:main').sleepiness, 40, 'current sleepiness should not be overwritten by initialSleepiness');
 });
 
-test('configSet scope=agent sets emotionGrowth (runtime drift, P1-1)', async () => {
+test('configSet: emotionGrowth/sleepinessRate are no longer config fields (use psyche_feel)', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
-  const s = defaultAgentState('main', cfg);
-  s.emotionGrowth = {};
-  await store.set('main', s);
+  await store.set('main', defaultAgentState('main', cfg));
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotionGrowth: { joy: 0.5, calm: 1, anger: 2, bogus: 9 } } });
-  assert.equal(res.details.ok, true);
-  assert.match(res.content[0].text, /emotionGrowth/);
-  const st = mem.get('agent:main');
-  assert.equal(st.emotionGrowth.joy, 0.5, 'emotionGrowth joy should be kept');
-  assert.equal(st.emotionGrowth.anger, 1, 'emotionGrowth values should clamp to 1');
-  assert.ok(!('calm' in st.emotionGrowth), 'calm has no growth rate and should be dropped');
-  assert.ok(!('bogus' in st.emotionGrowth), 'unknown keys should be dropped');
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotionGrowth: { joy: 0.5 }, sleepinessRate: -7 } });
+  assert.equal(res.details.ok, false, 'no modifiable field remains once both are removed');
+  assert.match(res.content[0].text, /No modifiable fields/);
+  assert.deepEqual(mem.get('agent:main').emotionGrowth, {});
+  assert.equal(mem.get('agent:main').sleepinessRate, 0);
 });
 
-// --- Regression: a manual emotionGrowth write is silently overwritten while auto update is on ---
-test('configSet warns that manual emotionGrowth will be overwritten while auto update is on', async () => {
-  const cfg = resolveConfig({ whitelist: ['main'] }); // auto update defaults to on
+test('configSet: no auto-update overwrite warning exists any more', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
   const { store } = makeStore(cfg);
   await store.set('main', defaultAgentState('main', cfg));
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotionGrowth: { joy: 0.5 } } });
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { budgetChars: 1300 } });
   assert.equal(res.details.ok, true);
-  assert.match(res.content[0].text, /auto emotion update will overwrite/);
-  assert.match(res.content[0].text, /updateEnabled=false/);
-});
-
-test('configSet does NOT warn about emotionGrowth when the same patch turns auto update off', async () => {
-  const cfg = resolveConfig({ whitelist: ['main'] });
-  const { store, mem } = makeStore(cfg);
-  await store.set('main', defaultAgentState('main', cfg));
-  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
-  const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotionGrowth: { joy: 0.5 }, emotions: { updateEnabled: false } } });
-  assert.equal(res.details.ok, true);
-  assert.doesNotMatch(res.content[0].text, /will be overwritten/);
-  assert.equal(resolveAgentState(mem.get('agent:main'), cfg).emotionUpdate.updateEnabled, false, 'auto update really is off after the patch');
+  assert.doesNotMatch(res.content[0].text, /will be overwritten|updateEnabled/);
 });
 
 test('configSet does NOT warn when no emotionGrowth is written', async () => {
@@ -337,33 +318,22 @@ test('configSet does NOT warn when no emotionGrowth is written', async () => {
   assert.doesNotMatch(res.content[0].text, /will be overwritten/);
 });
 
-test('configSet scope=agent sets sleepinessRate (runtime field) and warns about auto-update overwrite', async () => {
+test('psyche_config_query reports self-reported rate model, not debounce params', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
-  await store.set('main', defaultAgentState('main', cfg));
-  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
-  const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { sleepinessRate: -7 } });
-  assert.equal(res.details.ok, true);
-  assert.equal(mem.get('agent:main').sleepinessRate, -7);
-  assert.match(res.content[0].text, /sleepinessRate.*overwrite/);
-  // out-of-range is clamped
-  await configSet.execute('c2', { scope: 'agent', patch: { sleepinessRate: 999 } });
-  assert.equal(mem.get('agent:main').sleepinessRate, 20);
-});
-
-test('psyche_config_query reports debounce/minTurns/timeoutMs', async () => {
-  const cfg = resolveConfig({ whitelist: ['main'], emotions: { debounceMinutes: 5, minTurns: 6, timeoutMs: 12000 } });
-  const { store } = makeStore(cfg);
-  await store.set('main', defaultAgentState('main', cfg));
+  const s = defaultAgentState('main', cfg);
+  s.sleepinessRate = -6;
+  s.moodHistory = [{ at: Date.now(), reason: 'Self-reported: growth for 1 emotion' }];
+  await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configQuery = tools.find((t) => t.name === 'psyche_config_query');
   const res = await configQuery.execute('c1', {});
   assert.equal(res.details.ok, true);
   const text = res.content[0].text;
-  assert.match(text, /debounce 5 min/);
-  assert.match(text, /trigger after ≥6 turns/);
-  assert.match(text, /inference timeout 12s/);
+  assert.doesNotMatch(text, /debounce|minTurns|inference timeout/);
+  assert.match(text, /psyche_feel/);
+  assert.match(text, /reported rate -6\/h/);
+  assert.match(text, /Self-reported/);
 });
 
 test("configSet scope=agent partial patch does not overwrite the agent's custom categories (P0-5)", async () => {
@@ -374,11 +344,11 @@ test("configSet scope=agent partial patch does not overwrite the agent's custom 
   await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotions: { minConfidence: 77 } } });
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { budgetChars: 1400 } });
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
-  assert.equal(st.emotionUpdate.minConfidence, 77, 'minConfidence should update');
-  assert.equal(st.emotionCategories.find((c) => c.id === 'joy').halfLifeHours, 2, 'agent custom categories should not be reset to the global default (4)');
+  assert.equal(st.budgetChars, 1400);
+  assert.equal(st.emotionCategories.find((c) => c.id === 'joy').halfLifeHours, 2, 'agent custom categories untouched by unrelated patch');
 });
 
 test('eventSet add without id: auto-generates id and writes (P1-8)', async () => {
@@ -397,17 +367,22 @@ test('eventSet add without id: auto-generates id and writes (P1-8)', async () =>
   assert.ok(evs[0].id, 'new event should auto-generate an id');
 });
 
-test('psyche_state_reset scope=emotions clears pendingExchange (T-13)', async () => {
+test('psyche_state_reset scope=emotions resets distribution, growth rates and history (T-13)', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
-  s.pendingExchange = [{ at: Date.now(), text: 'buffered' }];
+  s.emotions = { calm: 0, joy: 1, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
+  s.emotionGrowth = { joy: 0.7 };
+  s.moodHistory = [{ at: Date.now(), reason: 'old' }];
   await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const reset = tools.find((t) => t.name === 'psyche_state_reset');
   const res = await reset.execute('c1', { scope: 'emotions' });
   assert.equal(res.details.ok, true);
-  assert.deepEqual(mem.get('agent:main').pendingExchange, [], 'resetting emotions should clear the pending buffer');
+  const st = mem.get('agent:main');
+  assert.equal(st.emotions.calm, 1, 'emotions reset to fully calm');
+  assert.deepEqual(st.emotionGrowth, {}, 'growth rates reset');
+  assert.deepEqual(st.moodHistory, [], 'history cleared');
 });
 
 test('eventSet add keeps an explicit id (P1-4)', async () => {
@@ -547,19 +522,23 @@ test('AgentStateStore.set: a slow write past timeout does not overwrite a later 
   assert.equal(mem.get('agent:main').sleepiness, 22, 'the late landing of a slow write should not overwrite a newer value (strictly serial)');
 });
 
-test('psyche_state_reset scope=config also bumps resetEpoch (in-flight inference fails the stale check)', async () => {
+test('psyche_state_reset scope=config deletes config overrides so they fall back to global', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
-  s.emotionUpdate = { updateEnabled: false, debounceMinutes: 2, timeoutMs: 8000, minConfidence: 50, minTurns: 3 };
-  s.resetEpoch = 5;
+  s.timezone = 'Asia/Tokyo';
+  s.budgetChars = 2000;
+  s.emotionCategories = [{ id: 'joy', name: 'Joy', halfLifeHours: 2 }];
   await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const reset = tools.find((t) => t.name === 'psyche_state_reset');
   const res = await reset.execute('c1', { scope: 'config' });
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
-  assert.equal(st.resetEpoch, 6, 'scope=config should bump the epoch when deleting emotionUpdate/emotionCategories');
+  assert.equal('timezone' in st, false);
+  assert.equal('budgetChars' in st, false);
+  assert.equal('emotionCategories' in st, false);
+  assert.equal('resetEpoch' in st, false, 'no reset-epoch field exists any more');
 });
 
 test('scheduleSet scope=agent remove all entries leaves the schedule empty (no default re-add)', async () => {

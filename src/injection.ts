@@ -191,9 +191,10 @@ export function renderInjection(
     ? `Up next (data): ${upToday.map((u) => formatItem(u.item)).join('; ')}`
     : 'No more plans for the rest of today; you are free.';
 
-  // When voiceOutput is on, append the voice tendency score as a hint (a deterministic score, not a sampled probability or command).
+  // When voiceOutput is on, append the voice tendency score as a hint (a deterministic score, not a sampled probability or command),
+  // including a length expectation that scales with tiredness.
   const voiceText = resolved.voiceOutput
-    ? ` ${voiceHint(voiceProbability(grown, sleepinessRes.sleepiness))}`
+    ? ` ${voiceHint(voiceProbability(grown, sleepinessRes.sleepiness), sleepinessRes.sleepiness)}`
     : '';
 
   const instructionText = `${sleepinessInstruction(sleepinessRes.sleepiness)}${BEHAVIOR_INSTRUCTION}${voiceText}`;
