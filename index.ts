@@ -12,31 +12,7 @@ import { advanceAgentState } from "./src/advance.js";
 import { advanceSleepiness, drainForReply } from "./src/energy.js";
 import { createTools } from "./src/tools.js";
 import type { AgentState } from "./src/types.js";
-
-/** Host log surface exposed by the SDK (debug is optional in PluginLogger). */
-interface LogSink {
-  debug?: (message: string) => void;
-  info?: (message: string) => void;
-  warn?: (message: string) => void;
-  error?: (message: string) => void;
-}
-
-/** Wrap the host logger so logging can never break registration or a hook (the host may omit it). */
-function makeLog(sink?: LogSink) {
-  const emit = (level: keyof LogSink, message: string): void => {
-    try {
-      sink?.[level]?.call(sink, `psyche-flow: ${message}`);
-    } catch {
-      // Logging is best-effort; a broken host logger must not take down the plugin.
-    }
-  };
-  return {
-    debug: (message: string) => emit("debug", message),
-    info: (message: string) => emit("info", message),
-    warn: (message: string) => emit("warn", message),
-    error: (message: string) => emit("error", message),
-  };
-}
+import { createLog } from "./src/log.js";
 
 /** Error to single-line text: the SDK logger takes one string, not console-style varargs. */
 const errText = (error: unknown): string =>
@@ -82,7 +58,7 @@ export default definePluginEntry({
   description:
     "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a daily schedule and cron random events.",
   register(api) {
-    const log = makeLog(api.logger);
+    const log = createLog(api.logger);
     try {
       // During "cli-metadata" registration the host intentionally isolates the runtime (it is scanning
       // plugin CLI metadata). We contribute no CLI commands, so return before touching api.runtime —
@@ -115,7 +91,7 @@ export default definePluginEntry({
         namespace: "psyche-flow",
         maxEntries: 64,
       });
-      const store = new AgentStateStore(backend, () => config, undefined, (message) => log.warn(message));
+      const store = new AgentStateStore(backend, () => config, undefined, log);
       // Graceful shutdown: set() is fire-and-forget, so without this the very last state write before
       // the host tears the runtime down (quit/reload/session replacement) could be lost. flushAll()
       // gives the in-flight drain loops a bounded chance to settle their pending writes. The callback
@@ -128,14 +104,14 @@ export default definePluginEntry({
         namespace: "psyche-flow-template",
         maxEntries: 8,
       });
-      const templateStore = new TemplateStore(templateBackend, 'config:template', (message) => log.warn(message));
+      const templateStore = new TemplateStore(templateBackend, 'config:template', log);
       // The global master schedule is persisted separately from the template, so scheduleSet
       // scope=global never rewrites the whole template.
       const scheduleBackend = api.runtime.state.openKeyedStoreV2<ScheduleState>({
         namespace: "psyche-flow-schedule",
         maxEntries: 8,
       });
-      const scheduleStore = new ScheduleStore(scheduleBackend, 'config:schedule', (message) => log.warn(message));
+      const scheduleStore = new ScheduleStore(scheduleBackend, 'config:schedule', log);
       // Overlay the persisted template + schedule onto config once their async load completes; both hooks
       // await it first to avoid using an un-overlaid config on the first round. The load is lazy — it only
       // starts on the first hook invocation (a live agent runtime), so short-lived host runs (CLI discovery

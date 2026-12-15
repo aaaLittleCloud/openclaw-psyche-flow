@@ -17,6 +17,7 @@ import type { SleepinessCfg } from './energy.js';
 import type { RandomEvent } from './types.js';
 import { sanitizeScheduleItems, type ScheduleItem } from './schedule.js';
 import type { KeyedStoreBackend } from './state-store.js';
+import { noopLog, type Logger } from './log.js';
 
 /** Persisted template (tool-editable fields that must survive restarts). voiceOutput is an agent-level switch, not a template field; scheduleItems lives in its own store. */
 export interface TemplateState {
@@ -82,15 +83,15 @@ export function sanitizeTemplateState(raw: unknown): TemplateState | null {
 /** Template persistence wrapper (key is always config:template, never throws). */
 export class TemplateStore {
   private readonly key: string;
-  private readonly onWarn: (message: string) => void;
+  private readonly log: Logger;
 
   constructor(
     private readonly backend: KeyedStoreBackend<TemplateState>,
     key = 'config:template',
-    onWarn?: (message: string) => void,
+    log: Logger = noopLog,
   ) {
     this.key = key;
-    this.onWarn = onWarn ?? ((message) => console.warn(`psyche-flow: ${message}`));
+    this.log = log;
   }
 
   async load(): Promise<TemplateState | null> {
@@ -98,7 +99,7 @@ export class TemplateStore {
       const raw = await this.backend.lookup(this.key);
       return sanitizeTemplateState(raw);
     } catch (error) {
-      this.onWarn(`template load failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.log.warn(`template load failed: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }
@@ -107,7 +108,7 @@ export class TemplateStore {
     try {
       await this.backend.register(this.key, template);
     } catch (error) {
-      this.onWarn(`template persist failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.log.error(`template persist failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }
@@ -115,15 +116,15 @@ export class TemplateStore {
 /** Global master schedule persistence wrapper (key is always config:schedule, never throws). */
 export class ScheduleStore {
   private readonly key: string;
-  private readonly onWarn: (message: string) => void;
+  private readonly log: Logger;
 
   constructor(
     private readonly backend: KeyedStoreBackend<ScheduleState>,
     key = 'config:schedule',
-    onWarn?: (message: string) => void,
+    log: Logger = noopLog,
   ) {
     this.key = key;
-    this.onWarn = onWarn ?? ((message) => console.warn(`psyche-flow: ${message}`));
+    this.log = log;
   }
 
   async load(): Promise<ScheduleState | null> {
@@ -131,7 +132,7 @@ export class ScheduleStore {
       const raw = await this.backend.lookup(this.key);
       return sanitizeScheduleState(raw);
     } catch (error) {
-      this.onWarn(`schedule load failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.log.warn(`schedule load failed: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }
@@ -140,7 +141,7 @@ export class ScheduleStore {
     try {
       await this.backend.register(this.key, schedule);
     } catch (error) {
-      this.onWarn(`schedule persist failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.log.error(`schedule persist failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }

@@ -8,6 +8,7 @@
 import { defaultAgentState, sanitizeAgentState } from './state.js';
 import type { AgentState } from './types.js';
 import type { ResolvedConfig } from './config.js';
+import { noopLog, type Logger } from './log.js';
 
 /** Agent-state store key prefix. */
 export const AGENT_KEY_PREFIX = 'agent:';
@@ -40,18 +41,18 @@ export class AgentStateStore {
   private readonly inFlight = new Map<string, Promise<void>>();
   private readonly writeTimeoutMs: number;
   private readonly getTemplate?: () => ResolvedConfig | null | undefined;
-  private readonly onWarn: (message: string) => void;
+  private readonly log: Logger;
 
   constructor(
     backend: AgentStoreBackend,
     getTemplate?: () => ResolvedConfig | null | undefined,
     writeTimeoutMs = WRITE_TIMEOUT_MS,
-    onWarn?: (message: string) => void,
+    log: Logger = noopLog,
   ) {
     this.backend = backend;
     this.getTemplate = getTemplate;
     this.writeTimeoutMs = writeTimeoutMs;
-    this.onWarn = onWarn ?? ((message) => console.warn(`psyche-flow: ${message}`));
+    this.log = log;
   }
 
   /** Read agent state: cache or store; no record → default state (not persisted). */
@@ -64,7 +65,7 @@ export class AgentStateStore {
       const raw = await this.backend.lookup(key);
       state = raw ? sanitizeAgentState(raw) : defaultAgentState(agentId, this.getTemplate?.());
     } catch (error) {
-      this.onWarn(`state lookup failed; using defaults: ${error instanceof Error ? error.message : String(error)}`);
+      this.log.warn(`state lookup failed; using defaults: ${error instanceof Error ? error.message : String(error)}`);
       state = defaultAgentState(agentId, this.getTemplate?.());
     }
     // Symmetric with set: backfill agentId (legacy data may miss/empty it) so the read state is self-consistent.
@@ -132,7 +133,7 @@ export class AgentStateStore {
     let tracked!: Promise<void>;
     tracked = this.backend.register(key, value)
       .catch((error: unknown) => {
-        this.onWarn(`state persist failed: ${error instanceof Error ? error.message : String(error)}`);
+        this.log.error(`state persist failed: ${error instanceof Error ? error.message : String(error)}`);
       })
       .finally(() => {
         if (this.inFlight.get(key) === tracked) this.inFlight.delete(key);
