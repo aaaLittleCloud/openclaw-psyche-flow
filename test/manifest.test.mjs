@@ -41,6 +41,8 @@ test('manifest: removed config fields are absent everywhere', () => {
   }
   assert.deepEqual(Object.keys(manifest.configSchema.properties.sleepinessCfg.properties), ['drainPerReplyChar']);
   assert.deepEqual(Object.keys(manifest.configSchema.properties.emotions.properties), ['categories']);
+  const catProps = manifest.configSchema.properties.emotions.properties.categories.items.properties;
+  assert.deepEqual(Object.keys(catProps), ['id', 'halfLifeHours'], 'emotion display name is not configurable');
 });
 
 test('manifest: random events keep cooldown, one-day duration cap and one-shot deltas', () => {

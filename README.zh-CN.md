@@ -5,7 +5,7 @@
 一个 [OpenClaw](https://docs.openclaw.ai) 插件,为你的智能体赋予**鲜活的内心状态**——逐轮更新的情绪分布、困倦度、日程和 cron 随机事件——全部由智能体通过模型工具自主维护。
 
 > [!NOTE]
-> 版本:0.5.0。完整流水线——情绪衰减/增长、自行上报的困倦速率、cron 随机事件与一次性事件增量——均有单元测试覆盖(179 项)。
+> 版本:0.5.1。完整流水线——情绪衰减/增长、自行上报的困倦速率、cron 随机事件与一次性事件增量——均有单元测试覆盖(186 项)。
 
 ---
 
@@ -58,9 +58,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded 表示成功
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.5.0.tgz
+npm pack                       # → openclaw-psyche-flow-0.5.1.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.0.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.1.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
@@ -155,7 +155,7 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 ## 7. 如何验证生效
 
 ```bash
-npx tsx --test test/*.test.mjs            # 179 项单元测试
+npx tsx --test test/*.test.mjs            # 186 项单元测试
 npm run build                             # 类型检查 + 生成 dist/
 node scripts/register-smoke.mjs           # 验证已注册的钩子与工具
 openclaw plugins inspect psyche-flow --runtime --json
@@ -218,7 +218,7 @@ Up next (data): "<title>" <HH:mm>-<HH:mm>[: <note>]; …／No more plans for the
 
 ### 10.2 可编辑文本清单(在 `src/prompts.ts` 中)
 
-**情绪名称(8 个,仅用于显示;JSON 键是英文 id joy/sadness/anger/calm/fear/disgust/surprise/contempt)**:Joy · Sadness · Anger · Calm · Fear · Disgust · Surprise · Contempt(喜悦 · 悲伤 · 愤怒 · 平静 · 恐惧 · 厌恶 · 惊讶 · 轻蔑)
+**情绪名称(8 个,由 id 派生的固定英文名,不可由用户/模型配置;id 为 joy/sadness/anger/calm/fear/disgust/surprise/contempt)**:Joy · Sadness · Anger · Calm · Fear · Disgust · Surprise · Contempt(喜悦 · 悲伤 · 愤怒 · 平静 · 恐惧 · 厌恶 · 惊讶 · 轻蔑)
 
 **困倦度 10 级提示**(0–100,每 10 分一级,最疲惫在前):
 

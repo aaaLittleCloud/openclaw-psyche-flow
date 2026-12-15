@@ -7,8 +7,8 @@ per-turn emotion distribution, sleepiness, a daily schedule and cron random even
 by the agent through model tools.
 
 > [!NOTE]
-> Version: 0.5.0. The full pipeline — emotion decay/growth, self-reported sleepiness rate, cron random
-> events and one-shot event deltas — is unit-tested (179 tests).
+> Version: 0.5.1. The full pipeline — emotion decay/growth, self-reported sleepiness rate, cron random
+> events and one-shot event deltas — is unit-tested (186 tests).
 
 ---
 
@@ -62,9 +62,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.5.0.tgz
+npm pack                       # → openclaw-psyche-flow-0.5.1.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.0.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.1.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
@@ -170,7 +170,7 @@ A new agent's own schedule starts empty (the global master schedule is separate 
 ## 7. How to verify it works
 
 ```bash
-npx tsx --test test/*.test.mjs            # 179 unit tests
+npx tsx --test test/*.test.mjs            # 186 unit tests
 npm run build                             # type-check + emit dist/
 node scripts/register-smoke.mjs           # verify the registered hooks and tools
 openclaw plugins inspect psyche-flow --runtime --json
@@ -235,7 +235,7 @@ Up next (data): "<title>" <HH:mm>-<HH:mm>[: <note>]; …／No more plans for the
 
 ### 10.2 Editable text list (in `src/prompts.ts`)
 
-**Emotion names (8, display only; the JSON keys are the English ids joy/sadness/anger/calm/fear/disgust/surprise/contempt)**: Joy · Sadness · Anger · Calm · Fear · Disgust · Surprise · Contempt
+**Emotion names (8, fixed English display names derived from the ids; not user-configurable; ids: joy/sadness/anger/calm/fear/disgust/surprise/contempt)**: Joy · Sadness · Anger · Calm · Fear · Disgust · Surprise · Contempt
 
 **Sleepiness 10-level guidance** (0–100, one level per 10 points, most tired first):
 

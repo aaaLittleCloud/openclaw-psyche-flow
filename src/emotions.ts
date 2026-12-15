@@ -20,9 +20,10 @@ export { EMOTION_NAMES };
 export type EmotionId = (typeof EMOTION_IDS)[number];
 export type EmotionMap = Record<EmotionId, number>;
 
-/** A single emotion category config (id + display name + decay half-life; calm has no half-life). */
+/** A single emotion category config (id + fixed English display name + decay half-life; calm has no half-life). */
 export interface EmotionCategory {
   id: EmotionId;
+  /** Fixed display name derived from the id; never caller-supplied. */
   name: string;
   halfLifeHours: number | null;
 }
@@ -87,9 +88,9 @@ export function sanitizeEmotionConfig(raw: unknown): EmotionConfig {
     categories = EMOTION_IDS.map((id) => {
       const item = byId.get(id);
       const def = DEFAULT_CATEGORIES.find((c) => c.id === id) as EmotionCategory;
-      const name = item && typeof item.name === 'string' && item.name.trim() !== ''
-        ? item.name.trim()
-        : EMOTION_NAMES[id];
+      // Display names are fixed English ids only. A caller-supplied name is ignored so no
+      // user/model-controlled text can persist and re-enter the model context via the Mood line.
+      const name = EMOTION_NAMES[id];
       let halfLifeHours = def.halfLifeHours;
       if (id !== 'calm') {
         const n = item ? Number(item.halfLifeHours) : NaN;

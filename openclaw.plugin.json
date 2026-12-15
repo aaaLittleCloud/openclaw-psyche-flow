@@ -63,8 +63,7 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "id": { "type": "string" },
-                "name": { "type": "string" },
+                "id": { "type": "string", "description": "Fixed emotion id (joy/sadness/anger/calm/fear/disgust/surprise/contempt). Display names are fixed English and cannot be customized." },
                 "halfLifeHours": {
                   "anyOf": [
                     { "type": "number", "minimum": 0.1, "maximum": 720 },
