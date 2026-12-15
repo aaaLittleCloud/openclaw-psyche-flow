@@ -2,13 +2,13 @@
 
 English · [中文](README.zh-CN.md)
 
-A [OpenClaw](https://docs.openclaw.ai) plugin that gives your agent a **living inner state** — a
+An [OpenClaw](https://docs.openclaw.ai) plugin that gives your agent a **living inner state** — a
 per-turn emotion distribution, sleepiness, a daily schedule and cron random events — maintained
 by the agent through model tools.
 
 > [!NOTE]
 > Version: 0.5.0. The full pipeline — emotion decay/growth, self-reported sleepiness rate, cron random
-> events and one-shot event deltas — is unit-tested (178 tests).
+> events and one-shot event deltas — is unit-tested (179 tests).
 
 ---
 
@@ -69,7 +69,7 @@ openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
 
-Expected: `status=loaded`, `imported=true`, two hooks (`before_prompt_build`, `agent_end`) and seven
+Expected: `status=loaded`, `imported=true`, two hooks (`before_prompt_build`, `agent_end`) and eight
 tools.
 
 Uninstall:
@@ -170,7 +170,7 @@ A new agent's own schedule starts empty (the global master schedule is separate 
 ## 7. How to verify it works
 
 ```bash
-npx tsx --test test/*.test.mjs            # 178 unit tests
+npx tsx --test test/*.test.mjs            # 179 unit tests
 npm run build                             # type-check + emit dist/
 node scripts/register-smoke.mjs           # verify the registered hooks and tools
 openclaw plugins inspect psyche-flow --runtime --json

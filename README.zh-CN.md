@@ -5,7 +5,7 @@
 一个 [OpenClaw](https://docs.openclaw.ai) 插件,为你的智能体赋予**鲜活的内心状态**——逐轮更新的情绪分布、困倦度、日程和 cron 随机事件——全部由智能体通过模型工具自主维护。
 
 > [!NOTE]
-> 版本:0.5.0。完整流水线——情绪衰减/增长、自行上报的困倦速率、cron 随机事件与一次性事件增量——均有单元测试覆盖(178 项)。
+> 版本:0.5.0。完整流水线——情绪衰减/增长、自行上报的困倦速率、cron 随机事件与一次性事件增量——均有单元测试覆盖(179 项)。
 
 ---
 
@@ -155,7 +155,7 @@ openclaw config set plugins.entries.psyche-flow.config.whitelist '["main"]' --js
 ## 7. 如何验证生效
 
 ```bash
-npx tsx --test test/*.test.mjs            # 178 项单元测试
+npx tsx --test test/*.test.mjs            # 179 项单元测试
 npm run build                             # 类型检查 + 生成 dist/
 node scripts/register-smoke.mjs           # 验证已注册的钩子与工具
 openclaw plugins inspect psyche-flow --runtime --json
