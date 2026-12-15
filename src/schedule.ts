@@ -1,17 +1,14 @@
 /**
- * openclaw-psyche-flow — schedule model (ported from the DSH lib/schedule.mjs, CONTRACT §4/§5).
+ * openclaw-psyche-flow — schedule model.
  *
- * Entries: weekday(1..7) and date(YYYY-MM-DD) are mutually exclusive; start/end use HH:mm,
- * start<end (sleep may cross midnight with start>end, and the end after midnight is treated as
- * the next day); type ∈ normal|sleep|rest|work|sport|social|leisure.
+ * Entries: weekday(1..7) and date(YYYY-MM-DD) are mutually exclusive; start/end use HH:mm.
+ * start<end within a day; start>end means the entry crosses midnight (the end is treated as the next
+ * day). Entries are routine context; the model judges emotion and sleepiness from the conversation.
  * Times are always millisecond timestamps; an invalid timezone falls back to the system timezone
  * (implemented via Intl.DateTimeFormat).
  */
 import crypto from 'node:crypto';
 import { sanitizeInlineText } from './utils.js';
-import { TYPE_LABELS } from './prompts.js';
-
-export type ScheduleType = 'normal' | 'sleep' | 'rest' | 'work' | 'sport' | 'social' | 'leisure';
 
 export interface ScheduleItem {
   id: string;
@@ -20,12 +17,10 @@ export interface ScheduleItem {
   date?: string;
   start: string;
   end: string;
-  type: ScheduleType;
   note: string;
 }
 
-const WEEKDAY_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-const TYPES: ScheduleType[] = ['normal', 'sleep', 'rest', 'work', 'sport', 'social', 'leisure'];
+const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 86400e3;
@@ -56,13 +51,51 @@ function dateISOOfUtc(ms: number): string {
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
 }
 
+/**
+ * Intl.DateTimeFormat construction costs ~150-200us per instance on Node and is the dominant per-turn
+ * cost here (timeInZone → isValidTimezone + formatter). Formatter instances are immutable and
+ * formatToParts is safe to reuse, so cache them by
+ * (variant, resolved timezone). Both caches are bounded: timezone strings come from config/tool input,
+ * so an unbounded Map could otherwise grow without limit from arbitrary values.
+ */
+const DTF_CACHE_MAX = 32;
+const dtfCache = new Map<string, Intl.DateTimeFormat>();
+const tzValidCache = new Map<string, boolean>();
+
+/** Insert with FIFO eviction when full (reconstruction is cheap; these entries are disposable). */
+function cachePut<T>(map: Map<string, T>, key: string, value: T): void {
+  if (map.size >= DTF_CACHE_MAX && !map.has(key)) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+/** Resolve a raw timezone to the value passed into Intl (undefined = system timezone on invalid input). */
+function resolvedZone(timezone: unknown): string | undefined {
+  return isValidTimezone(timezone) ? String(timezone) : undefined;
+}
+
+/** Cached formatter for one of the two field sets used below; zone '' in the key means system timezone. */
+function cachedFormatter(kind: 'dateISO' | 'full', zone: string | undefined): Intl.DateTimeFormat {
+  const key = `${kind}|${zone ?? ''}`;
+  let dtf = dtfCache.get(key);
+  if (!dtf) {
+    const options: Intl.DateTimeFormatOptions = kind === 'dateISO'
+      ? { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }
+      : {
+        timeZone: zone, weekday: 'short', year: 'numeric', month: '2-digit',
+        day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      };
+    dtf = new Intl.DateTimeFormat('en-US', options);
+    cachePut(dtfCache, key, dtf);
+  }
+  return dtf;
+}
+
 /** Calendar date YYYY-MM-DD of a moment in the given timezone (falls back to the system timezone when invalid). */
 function dateISOInZone(ms: number, timezone: unknown): string {
-  const tz = isValidTimezone(timezone) ? String(timezone) : undefined;
-  const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
-  });
-  const parts = dtf.formatToParts(new Date(ms));
+  const parts = cachedFormatter('dateISO', resolvedZone(timezone)).formatToParts(new Date(ms));
   const part = (type: Intl.DateTimeFormatPartTypes) => {
     const p = parts.find((x) => x.type === type);
     return p ? p.value : '';
@@ -72,12 +105,17 @@ function dateISOInZone(ms: number, timezone: unknown): string {
 
 function isValidTimezone(tz: unknown): boolean {
   if (typeof tz !== 'string' || tz.trim() === '') return false;
+  const cached = tzValidCache.get(tz);
+  if (cached !== undefined) return cached;
+  let valid = false;
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: tz });
-    return true;
+    valid = true;
   } catch {
-    return false;
+    valid = false;
   }
+  cachePut(tzValidCache, tz, valid);
+  return valid;
 }
 
 /**
@@ -87,12 +125,7 @@ export function sanitizeScheduleItems(raw: unknown): ScheduleItem[] {
   if (!Array.isArray(raw)) return [];
   const out: ScheduleItem[] = [];
   for (const entry of raw) {
-    // Backward-compatible load: entries without `type` default to 'normal' (older data / hand-written config),
-    // so enforcing `type` only affects new tool adds, not previously stored schedules.
-    const normalized = (entry && typeof entry === 'object' && !Array.isArray(entry) && (entry as Record<string, unknown>).type === undefined)
-      ? { ...(entry as Record<string, unknown>), type: 'normal' }
-      : entry;
-    const v = validateEntry(normalized, false);
+    const v = validateEntry(entry, false);
     if (v.ok) {
       out.push(v.entry);
       if (out.length >= 200) break;
@@ -110,7 +143,7 @@ export interface ValidateEntryOptions {
 
 /**
  * Validate a single entry.
- * partial=false (add): weekday/date required (one of them), title/start/end required, type defaults to normal;
+ * partial=false (add): weekday/date required (one of them), title/start/end required;
  * partial=true (update/remove): id required, other fields keep existing values (cross-field issues are caught
  * by the full validation after merge).
  * opts.now (millisecond timestamp, optional): when a finite number, applies a date-range check to date entries —
@@ -122,7 +155,7 @@ export interface ValidateEntryOptions {
  */
 export function validateEntry(entry: unknown, partial = false, opts: ValidateEntryOptions = {}): ValidateEntryResult {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-    return { ok: false, error: '条目必须是对象' };
+    return { ok: false, error: 'Entry must be an object' };
   }
   const e = entry as Record<string, unknown>;
   const o = (opts && typeof opts === 'object' && !Array.isArray(opts)) ? opts : {};
@@ -131,64 +164,59 @@ export function validateEntry(entry: unknown, partial = false, opts: ValidateEnt
   const has = (k: string) => e[k] !== undefined && e[k] !== null;
 
   if (has('id')) {
-    if (typeof e.id !== 'string' || e.id.trim() === '') problems.push('id 必须是非空字符串');
+    if (typeof e.id !== 'string' || e.id.trim() === '') problems.push('id must be a non-empty string');
     else result.id = e.id.trim();
   }
-  if (partial && !result.id) return { ok: false, error: 'update/remove 必须提供 id' };
+  if (partial && !result.id) return { ok: false, error: 'update/remove must provide an id' };
 
   if (has('title')) {
     const s = typeof e.title === 'string' ? sanitizeInlineText(e.title) : '';
-    if (s === '') problems.push('标题不能为空');
-    else if ([...s].length > 100) problems.push('标题不能超过 100 字');
+    if (s === '') problems.push('Title must not be empty');
+    else if ([...s].length > 100) problems.push('Title must be at most 100 characters');
     else result.title = s;
-  } else if (!partial) problems.push('缺少标题');
+  } else if (!partial) problems.push('Missing title');
 
   if (has('weekday')) {
-    if (!Number.isInteger(e.weekday) || (e.weekday as number) < 1 || (e.weekday as number) > 7) problems.push('weekday 必须是 1..7 的整数');
+    if (!Number.isInteger(e.weekday) || (e.weekday as number) < 1 || (e.weekday as number) > 7) problems.push('weekday must be an integer in 1..7');
     else result.weekday = e.weekday as number;
   }
   if (has('date')) {
-    if (typeof e.date !== 'string' || !isValidDateStr(e.date)) problems.push('date 必须是合法日期 YYYY-MM-DD');
+    if (typeof e.date !== 'string' || !isValidDateStr(e.date)) problems.push('date must be a valid date YYYY-MM-DD');
     else {
       result.date = e.date;
       if (Number.isFinite(o.now)) {
         const todayISO = dateISOInZone(o.now as number, o.timezone);
         const offsetDays = Math.round((utcOfDateISO(e.date) - utcOfDateISO(todayISO)) / DAY_MS);
-        if (offsetDays < 0 || offsetDays > 365) problems.push('日期必须在今天到未来一年内');
+        if (offsetDays < 0 || offsetDays > 365) problems.push('Date must be within today to one year ahead');
       }
     }
   }
   if (!partial) {
-    if (result.weekday !== undefined && result.date !== undefined) problems.push('weekday 与 date 只能二选一');
-    if (result.weekday === undefined && result.date === undefined) problems.push('weekday 与 date 必须二选一');
+    if (result.weekday !== undefined && result.date !== undefined) problems.push('weekday and date are mutually exclusive');
+    if (result.weekday === undefined && result.date === undefined) problems.push('Provide exactly one of weekday or date');
   }
 
   if (has('start')) {
-    if (typeof e.start !== 'string' || !HHMM_RE.test(e.start)) problems.push('start 必须是 HH:mm 格式');
+    if (typeof e.start !== 'string' || !HHMM_RE.test(e.start)) problems.push('start must be in HH:mm format');
     else result.start = e.start;
-  } else if (!partial) problems.push('缺少 start');
+  } else if (!partial) problems.push('Missing start');
   if (has('end')) {
-    if (typeof e.end !== 'string' || !HHMM_RE.test(e.end)) problems.push('end 必须是 HH:mm 格式');
+    if (typeof e.end !== 'string' || !HHMM_RE.test(e.end)) problems.push('end must be in HH:mm format');
     else result.end = e.end;
-  } else if (!partial) problems.push('缺少 end');
-
-  if (has('type')) {
-    if (!TYPES.includes(e.type as ScheduleType)) problems.push('type 必须是 normal/sleep/rest/work/sport/social/leisure 之一');
-    else result.type = e.type as ScheduleType;
-  } else if (!partial) problems.push('缺少 type（日程类型，决定困倦速率：normal/sleep/rest/work/sport/social/leisure）');
+  } else if (!partial) problems.push('Missing end');
 
   if (has('note')) {
     const s = typeof e.note === 'string' ? sanitizeInlineText(e.note) : '';
-    if ([...s].length > 200) problems.push('备注不能超过 200 字');
+    if ([...s].length > 200) problems.push('Note must be at most 200 characters');
     else result.note = s;
   } else if (!partial) result.note = '';
 
-  if (result.start !== undefined && result.end !== undefined && result.type !== undefined) {
-    if (result.start === result.end) problems.push('start 与 end 不能相同');
-    else if (result.start > result.end && result.type !== 'sleep') problems.push('start 必须早于 end（仅睡眠条目允许跨天）');
+  if (result.start !== undefined && result.end !== undefined) {
+    if (result.start === result.end) problems.push('start and end cannot be the same');
+    // start > end is allowed for every entry: it means the entry crosses midnight (the end is next day).
   }
 
-  if (problems.length > 0) return { ok: false, error: problems.join('；') };
+  if (problems.length > 0) return { ok: false, error: problems.join('; ') };
   return { ok: true, entry: result as ScheduleItem };
 }
 
@@ -215,8 +243,8 @@ export function applySchedule(items: unknown, action: unknown, entries: unknown)
   let changed = 0;
   const errors: string[] = [];
   const act = String(action ?? '');
-  if (!TYPES_SCHED_ACTIONS.includes(act)) {
-    return { items: out, changed: 0, errors: [`未知操作：${act}`] };
+  if (!SCHED_ACTIONS.includes(act as ScheduleAction)) {
+    return { items: out, changed: 0, errors: [`Unknown action: ${act}`] };
   }
   for (const e of inputs) {
     if (act === 'add') {
@@ -226,7 +254,7 @@ export function applySchedule(items: unknown, action: unknown, entries: unknown)
         continue;
       }
       if (out.length >= 200) {
-        errors.push('日程条目已达上限 200 条');
+        errors.push('Schedule already at the 200-entry limit');
         continue;
       }
       out.push({ ...v.entry, id: crypto.randomUUID() });
@@ -239,13 +267,13 @@ export function applySchedule(items: unknown, action: unknown, entries: unknown)
       }
       const idx = out.findIndex((it) => it.id === v.entry.id);
       if (idx < 0) {
-        errors.push(`未找到 id 为「${v.entry.id}」的条目`);
+        errors.push(`No entry found with id "${v.entry.id}"`);
         continue;
       }
       const merged = { ...out[idx], ...v.entry, id: out[idx].id };
       const full = validateEntry(merged, false);
       if (!full.ok) {
-        errors.push(`更新「${merged.title ?? out[idx].title}」失败：${full.error}`);
+        errors.push(`Failed to update "${merged.title ?? out[idx].title}": ${full.error}`);
         continue;
       }
       out[idx] = full.entry;
@@ -259,7 +287,7 @@ export function applySchedule(items: unknown, action: unknown, entries: unknown)
       }
       const idx = out.findIndex((it) => it.id === v.entry.id);
       if (idx < 0) {
-        errors.push(`未找到 id 为「${v.entry.id}」的条目`);
+        errors.push(`No entry found with id "${v.entry.id}"`);
         continue;
       }
       out.splice(idx, 1);
@@ -269,7 +297,7 @@ export function applySchedule(items: unknown, action: unknown, entries: unknown)
   return { items: out, changed, errors };
 }
 
-const TYPES_SCHED_ACTIONS: string[] = ['add', 'update', 'remove'];
+const SCHED_ACTIONS: readonly ScheduleAction[] = ['add', 'update', 'remove'];
 
 export interface TimeInZone {
   weekday: number;
@@ -286,18 +314,7 @@ export interface TimeInZone {
  */
 export function timeInZone(now: unknown, timezone: unknown): TimeInZone {
   const ms = Number.isFinite(now as number) ? Number(now) : Date.now();
-  const tz = isValidTimezone(timezone) ? String(timezone) : undefined;
-  const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    weekday: 'short',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  });
-  const parts = dtf.formatToParts(new Date(ms));
+  const parts = cachedFormatter('full', resolvedZone(timezone)).formatToParts(new Date(ms));
   const part = (type: Intl.DateTimeFormatPartTypes) => {
     const p = parts.find((x) => x.type === type);
     return p ? p.value : '';
@@ -363,53 +380,6 @@ export function currentActivity(items: unknown, now: unknown, timezone: unknown)
   return best ? { kind: 'item', item: best } : { kind: 'free' };
 }
 
-export interface TodayItem extends ScheduleItem {
-  active: boolean;
-}
-
-export interface TodayView {
-  dateISO: string;
-  weekdayName: string;
-  items: TodayItem[];
-}
-
-/**
- * Today view: {dateISO, weekdayName, items:[{...item, active}]}.
- * Collects entries effective today: date===today or weekday===today's weekday (1-7);
- * also includes cross-midnight sleep that started yesterday and is still in progress before its end
- * today (consistent with currentActivity semantics).
- * Sorted by start ascending; active = currently in progress (start≤t<end, including cross-midnight sleep
- * before its end on the next day).
- * Pure function: does not mutate its input.
- */
-export function todayItems(items: unknown, now: unknown, timezone: unknown): TodayView {
-  const t = timeInZone(now, timezone);
-  const list = sanitizeScheduleItems(items);
-  const nowMin = t.hours * 60 + t.minutes;
-  const collected: ScheduleItem[] = [];
-  for (const item of list) {
-    if (item.date) {
-      if (item.date === t.dateISO) collected.push(item);
-      else if (
-        hhmmToMin(item.end) < hhmmToMin(item.start)
-        && item.date === yesterdayISO(t)
-        && nowMin < hhmmToMin(item.end)
-      ) collected.push(item);
-      continue;
-    }
-    if (item.weekday === t.weekday) collected.push(item);
-    else if (
-      hhmmToMin(item.end) < hhmmToMin(item.start)
-      && item.weekday === yesterdayWeekday(t)
-      && nowMin < hhmmToMin(item.end)
-    ) collected.push(item);
-  }
-  const out = collected
-    .map((item) => ({ ...item, active: itemActiveAt(item, t) }))
-    .sort((a, b) => hhmmToMin(a.start) - hhmmToMin(b.start));
-  return { dateISO: t.dateISO, weekdayName: t.weekdayName, items: out };
-}
-
 interface Occurrence {
   startMs: number;
   endMs: number;
@@ -419,7 +389,7 @@ interface Occurrence {
 /**
  * The "future occurrences" of an item at moment t: {startMs, endMs, offset}, where offset is the number of
  * whole days from today. A weekday item already finished today is pushed to next week (offset=7); a date item
- * disappears once it is in the past; a cross-midnight sleep still has an in-progress occurrence with offset=0
+ * disappears once it is in the past; a cross-midnight item still has an in-progress occurrence with offset=0
  * in the early hours of the next day.
  * nowCal is the "calendar-shifted current moment" (utcOfDateISO(dateISO) + minutes-of-day · 60e3), in the same
  * coordinate system as startMs/endMs, to avoid mixing timezone offsets.
@@ -465,9 +435,9 @@ function occurrencesFor(item: ScheduleItem, t: TimeInZone, nowCal: number): Occu
 
 /** Day offset relative to today → display label. */
 function labelForOffset(offset: number, t: TimeInZone): string {
-  if (offset === 0) return '今天';
-  if (offset === 1) return '明天';
-  if (offset === 2) return '后天';
+  if (offset === 0) return 'Today';
+  if (offset === 1) return 'Tomorrow';
+  if (offset === 2) return 'Day after tomorrow';
   if (offset <= 7) return WEEKDAY_NAMES[(t.weekday - 1 + offset) % 7];
   return dateISOOfUtc(utcOfDateISO(t.dateISO) + offset * DAY_MS);
 }
@@ -495,34 +465,22 @@ export function upcoming(items: unknown, now: unknown, timezone: unknown, count 
   return occs.slice(0, cap).map((occ) => ({ label: labelForOffset(occ.offset, t), item: occ.item }));
 }
 
-/** Display label for a type: typeNames mapping wins, then the built-in Chinese mapping, then the raw type value. */
-function typeLabel(type: string, typeNames: unknown): string {
-  if (typeNames && typeof typeNames === 'object' && !Array.isArray(typeNames)) {
-    const custom = (typeNames as Record<string, unknown>)[type];
-    if (typeof custom === 'string' && custom.trim() !== '') return custom.trim();
-  }
-  return TYPE_LABELS[type] ?? type;
-}
-
 /**
  * Text for a single schedule entry, e.g. a cross-midnight sleep or a same-day dinner; a non-empty note is
- * appended after a colon; a non-normal type appends a parenthesized label (typeNames={id:name} overrides,
- * falling back to the built-in Chinese mapping).
+ * appended after a colon.
  */
-export function formatItem(item: unknown, typeNames?: unknown): string {
+export function formatItem(item: unknown): string {
   const it = (item && typeof item === 'object') ? item as ScheduleItem : ({} as ScheduleItem);
-  let s = `「${String(it.title ?? '')}」${String(it.start ?? '')}–${String(it.end ?? '')}`;
-  if (it.type && it.type !== 'normal') s += `（${typeLabel(it.type, typeNames)}）`;
-  if (it.note) s += `：${it.note}`;
+  let s = `"${String(it.title ?? '')}" ${String(it.start ?? '')}-${String(it.end ?? '')}`;
+  if (it.note) s += `: ${it.note}`;
   return s;
 }
 
 /**
  * Group schedule entries by day and render text (for tools/GUI display).
  * range: today|tomorrow|week|all; today highlights the in-progress entry; empty returns a "no schedule" message.
- * typeNames is an optional {id:name} mapping passed through to formatItem for type labels.
  */
-export function formatScheduleText(items: unknown, range: unknown, now: unknown, timezone: unknown, typeNames?: unknown): string {
+export function formatScheduleText(items: unknown, range: unknown, now: unknown, timezone: unknown): string {
   const t = timeInZone(now, timezone);
   const list = sanitizeScheduleItems(items);
   const rng = ['today', 'tomorrow', 'week', 'all'].includes(String(range)) ? String(range) : 'week';
@@ -538,12 +496,12 @@ export function formatScheduleText(items: unknown, range: unknown, now: unknown,
         (occ) => occ.item === current.item && occ.startMs <= nowCal && nowCal < occ.endMs,
       );
       if (idx >= 0) {
-        lines.push(`- 正在进行：${formatItem(occs[idx].item, typeNames)}`);
+        lines.push(`- In progress: ${formatItem(occs[idx].item)}`);
         occs = occs.filter((_, i) => i !== idx);
       }
     }
-    for (const occ of occs) lines.push(`- ${formatItem(occ.item, typeNames)}`);
-    sections.push([`【${labelForOffset(offset, t)}】`, ...lines].join('\n'));
+    for (const occ of occs) lines.push(`- ${formatItem(occ.item)}`);
+    sections.push([`[${labelForOffset(offset, t)}]`, ...lines].join('\n'));
   };
 
   if (rng === 'all') {
@@ -560,10 +518,10 @@ export function formatScheduleText(items: unknown, range: unknown, now: unknown,
     dated.sort((a, b) => a.offset - b.offset);
     weekly.sort((a, b) => a.weekday - b.weekday);
     for (const d of dated) {
-      sections.push(`【${labelForOffset(d.offset, t)}】\n- ${formatItem(d.item, typeNames)}`);
+      sections.push(`[${labelForOffset(d.offset, t)}]\n- ${formatItem(d.item)}`);
     }
     for (const w of weekly) {
-      sections.push(`【${WEEKDAY_NAMES[w.weekday - 1]}（每周）】\n- ${formatItem(w.item, typeNames)}`);
+      sections.push(`[${WEEKDAY_NAMES[w.weekday - 1]} (weekly)]\n- ${formatItem(w.item)}`);
     }
   } else {
     const offsets = rng === 'today' ? [0] : rng === 'tomorrow' ? [1] : [0, 1, 2, 3, 4, 5, 6];
@@ -580,9 +538,9 @@ export function formatScheduleText(items: unknown, range: unknown, now: unknown,
     }
   }
 
-  if (sections.length === 0) return '暂无日程安排。';
+  if (sections.length === 0) return 'No schedule entries.';
   return sections.join('\n\n');
 }
 
-/** Timezone helpers reused by energy.ts / events.ts (kept as a single implementation). */
-export { isValidTimezone, hhmmToMin, utcOfDateISO, dateISOOfUtc };
+/** Timezone validation helper shared by config.ts / state.ts. */
+export { isValidTimezone };

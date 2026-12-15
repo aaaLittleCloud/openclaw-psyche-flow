@@ -1,7 +1,7 @@
 {
   "id": "psyche-flow",
   "name": "PsycheFlow",
-  "description": "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a classified schedule and cron random events, injected per turn and maintained through model tools.",
+  "description": "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a daily schedule and cron random events, injected per turn and maintained through model tools.",
   "categories": ["other"],
   "contracts": {
     "tools": [
@@ -25,27 +25,15 @@
         "type": "boolean",
         "description": "Inject into every agent instead of only the whitelisted ones."
       },
-      "allowSharedSchedule": {
-        "type": "boolean",
-        "description": "Lets whitelisted agents write the shared master schedule via psyche_schedule_set scope=global. Defaults to true because the user edits the schedule through the model; set false to restrict agents to their own schedule only."
-      },
-      "allowTemplateWrites": {
-        "type": "boolean",
-        "description": "Administrator opt-in that lets whitelisted agents write the global template (new-agent defaults) via psyche_config_set scope=template. When false, agents can only change their own agent's settings."
-      },
       "voiceOutput": {
         "type": "boolean",
-        "description": "When true, the injected prompt tells the agent a per-turn voice-message probability derived from its emotion distribution and sleepiness (more voice when very happy, sad, or tired). Set true for agents that have a TTS model configured. Per-agent override via psyche_config_set scope=agent only — it is an agent switch, not a template field."
+        "description": "When true, the injected prompt tells the agent a deterministic voice-tendency score 0..100 derived from its emotion distribution and sleepiness (higher when very happy, sad, or tired). It is a tendency score, not a sampled probability or a command. Set true for agents that have a TTS model configured. Per-agent override via psyche_config_set scope=agent only — it is an agent switch, not a template field."
       },
       "whitelist": {
         "type": "array",
         "items": { "type": "string" },
         "maxItems": 10,
         "description": "Agent ids that get the inner-state injection and tools. Managed by the user only."
-      },
-      "defaultAgentId": {
-        "type": "string",
-        "description": "Fallback agent id used only for the background emotion-update inference when a turn carries no explicit agentId. It does not affect the injection whitelist or tool access."
       },
       "timezone": {
         "type": "string",
@@ -68,7 +56,6 @@
         "additionalProperties": false,
         "properties": {
           "updateEnabled": { "type": "boolean" },
-          "blend": { "type": "number", "minimum": 0, "maximum": 1, "description": "Blend ratio 0..1: how much a fresh emotion inference overrides the current distribution." },
           "debounceMinutes": { "type": "number", "minimum": 0.05, "maximum": 1440 },
           "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000 },
           "minConfidence": { "type": "number", "minimum": 0, "maximum": 100, "description": "Confidence threshold 0..100 (percent): below it the inference is ignored." },
@@ -87,9 +74,8 @@
                     { "type": "number", "minimum": 0.1, "maximum": 720 },
                     { "type": "null" }
                   ],
-                  "description": "Emotion decay half-life in hours. calm is always null (no half-life; it takes the remainder)."
-                },
-                "baseline": { "type": "number", "minimum": 0, "maximum": 1, "description": "Baseline share 0..1: the regression target and the new-agent initial distribution." }
+                  "description": "Emotion decay half-life in hours. calm is always null (no half-life; it takes the remainder). Non-calm emotions decay exponentially to zero (no baseline floor)."
+                }
               },
               "required": ["id"]
             }
@@ -100,59 +86,34 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness added per reply character (0..1; higher = sleepier)." },
-          "idlePerHour": { "type": "number", "minimum": 0, "maximum": 20, "description": "Sleepiness added per idle hour (0..20)." }
+          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness added per reply character (0..1; higher = sleepier). The per-hour drift rate is model-owned (state.sleepinessRate), set at each emotion update." }
         }
       },
       "initialSleepiness": {
         "type": "integer",
         "minimum": 0,
         "maximum": 100,
-        "description": "新 agent 的初始困倦值（0=完全清醒）；psyche_state_reset 也还原到此值。"
+        "description": "Initial sleepiness for new agents (0 = fully awake); psyche_state_reset restores to this value too."
       },
       "randomEventsEnabled": { "type": "boolean" },
       "randomEvents": {
         "type": "array",
         "maxItems": 50,
-        "description": "定时心情事件列表。省略时使用内置的三个示例事件（睡好觉/噩梦/小开心）；显式传 [] 可清空。",
+        "description": "Scheduled mood events. When omitted, the three built-in example events are used (Slept well / Had a nightmare / A small joy); pass [] explicitly to clear.",
         "items": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "id": { "type": "string" },
+            "id": { "type": "string", "description": "Optional stable id; auto-generated from name+cron when omitted, so hand-written entries don't need one." },
             "name": { "type": "string" },
             "text": { "type": "string" },
             "cron": { "type": "string", "description": "Five fields: minute hour weekday date month." },
             "probability": { "type": "number", "minimum": 0, "maximum": 1, "description": "Chance the event fires at a matching minute (0..1)." },
             "cooldownDays": { "type": "number", "minimum": 0, "maximum": 30 },
-            "durationMinutes": { "type": "number", "minimum": 1, "maximum": 1440 },
-            "sleepinessDelta": { "type": "number", "minimum": -50, "maximum": 50, "description": "Sleepiness change ±50 (positive = sleepier)." },
-            "emotionDeltas": { "type": "object", "additionalProperties": { "type": "number", "minimum": -0.5, "maximum": 0.5 }, "description": "Emotion distribution deltas (percentage points, each clamped to ±0.5)." },
+            "durationMinutes": { "type": "number", "minimum": 1, "maximum": 1440, "description": "Max lifetime in minutes (default 1440, one day). The effect ends at the next event roll if that comes sooner." },
             "exclusiveGroup": { "type": "string" }
           },
           "required": ["name", "text", "cron"]
-        }
-      },
-      "scheduleTypes": {
-        "type": "array",
-        "maxItems": 7,
-        "description": "七类日程的每小时困倦速率与情绪偏向（睡眠/休息负向恢复，工作/运动/社交/娱乐/其他正向增加）。省略时使用内置七类默认。",
-        "items": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "id": { "type": "string", "enum": ["normal", "sleep", "rest", "work", "sport", "social", "leisure"] },
-            "name": { "type": "string" },
-            "sleepinessPerHour": { "type": "number", "minimum": -20, "maximum": 20, "description": "每小时困倦变化（负向=恢复，正向=更困）" },
-            "emotionBias": {
-              "anyOf": [
-                { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } },
-                { "type": "null" }
-              ],
-              "description": "情绪偏向（0..1，和约 1）。normal（其他）类可为 null。"
-            }
-          },
-          "required": ["id"]
         }
       },
       "scheduleItems": {
@@ -168,10 +129,13 @@
             "date": { "type": "string" },
             "start": { "type": "string" },
             "end": { "type": "string" },
-            "type": { "type": "string", "enum": ["normal", "sleep", "rest", "work", "sport", "social", "leisure"] },
             "note": { "type": "string" }
           },
-          "required": ["title", "start", "end", "type"]
+          "required": ["title", "start", "end"],
+          "oneOf": [
+            { "required": ["weekday"] },
+            { "required": ["date"] }
+          ]
         }
       }
     }

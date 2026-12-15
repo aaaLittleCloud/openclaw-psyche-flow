@@ -1,8 +1,6 @@
 /**
  * openclaw-psyche-flow — shared pure utilities.
  *
- * clamp / deepClone / deepFreeze are split out of DSH's lib/config.mjs to avoid a
- * circular dependency between config.ts and emotions/energy/schedule/events.
  * All functions are pure and never throw.
  */
 
@@ -15,23 +13,11 @@ export function clamp(v: unknown, min: number, max: number): number {
   return Math.min(hi, Math.max(lo, n));
 }
 
-/** Deep clone (JSON-compatible arrays/objects/primitives only). */
-export function deepClone<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(deepClone) as unknown as T;
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      // Use defineProperty instead of out[k]= to avoid prototype pollution via __proto__/constructor keys.
-      Object.defineProperty(out, k, {
-        value: deepClone(v),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
-    return out as T;
-  }
-  return value;
+/** Numeric field: non-finite input falls back to def, otherwise clamped to [min,max]. */
+export function num(v: unknown, def: number, min: number, max: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return def;
+  return clamp(n, min, max);
 }
 
 /** Deep freeze (returns the same object for chaining). */

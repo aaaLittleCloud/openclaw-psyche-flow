@@ -1,68 +1,84 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { templateFromConfig, sanitizeTemplateState } from '../src/template.ts';
+import { templateFromConfig, sanitizeTemplateState, scheduleFromConfig, sanitizeScheduleState } from '../src/template.ts';
 import { resolveConfig } from '../src/config.ts';
 
-test('template round-trip：模板字段与全局日程跨序列化保真', () => {
+test('template round-trip: template fields survive serialization, and do not include scheduleItems', () => {
   const cfg = resolveConfig({
     timezone: 'UTC',
     budgetChars: 2000,
     refreshMinutes: 10,
-    emotions: { categories: [{ id: 'joy', baseline: 0.9, halfLifeHours: 2 }] },
-    sleepinessCfg: { drainPerReplyChar: 0.05, idlePerHour: 3 },
+    emotions: { categories: [{ id: 'joy', halfLifeHours: 2 }] },
+    sleepinessCfg: { drainPerReplyChar: 0.05 },
     initialSleepiness: 40,
-    scheduleTypes: [{ id: 'work', sleepinessPerHour: 3 }],
     randomEventsEnabled: false,
-    randomEvents: [{ id: 'e1', name: '事件', text: '文案', cron: '0 9 * * *', probability: 0.7 }],
-    scheduleItems: [{ id: 'x', title: '开会', weekday: 1, start: '09:00', end: '10:00', type: 'normal', note: '' }],
+    randomEvents: [{ id: 'e1', name: 'Event', text: 'Text', cron: '0 9 * * *', probability: 0.7 }],
+    scheduleItems: [{ id: 'x', title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal', note: '' }],
   });
 
   const t1 = templateFromConfig(cfg);
   const t2 = sanitizeTemplateState(t1);
-  assert.ok(t2, '合法模板应被接受');
+  assert.ok(t2, 'valid template should be accepted');
   assert.equal(t2.timezone, 'UTC');
   assert.equal(t2.budgetChars, 2000);
   assert.equal(t2.refreshMinutes, 10);
-  assert.equal(t2.emotions.categories.find((c) => c.id === 'joy').baseline, 0.9);
+  assert.equal(t2.emotions.categories.find((c) => c.id === 'joy').halfLifeHours, 2);
   assert.equal(t2.sleepinessCfg.drainPerReplyChar, 0.05);
   assert.equal(t2.initialSleepiness, 40);
-  assert.equal(t2.scheduleTypes.find((c) => c.id === 'work').sleepinessPerHour, 3);
+  assert.equal('scheduleTypes' in t2, false, 'scheduleTypes removed');
+  assert.equal('idlePerHour' in t2.sleepinessCfg, false, 'sleepinessCfg.idlePerHour removed');
   assert.equal(t2.randomEventsEnabled, false);
   assert.equal(t2.randomEvents.length, 1);
-  assert.equal(t2.scheduleItems.length, 1);
+  assert.equal('scheduleItems' in t2, false, 'template should not contain scheduleItems (schedule is persisted separately)');
 });
 
-test('template 叠加：whitelist/defaultAgentId 恒来自 pluginConfig，模板字段来自持久化层', () => {
-  const pluginRaw = { whitelist: ['main'], defaultAgentId: 'main', allSessions: false, timezone: 'Asia/Shanghai' };
+test('schedule round-trip: global schedule persisted independently', () => {
+  const cfg = resolveConfig({ scheduleItems: [{ id: 'x', title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal', note: '' }] });
+  const s1 = scheduleFromConfig(cfg);
+  const s2 = sanitizeScheduleState(s1);
+  assert.ok(s2);
+  assert.equal(s2.items.length, 1);
+  assert.equal(s2.items[0].title, 'Meeting');
+});
+
+test('sanitizeScheduleState: non-object/invalid input → null, items cleaned', () => {
+  assert.equal(sanitizeScheduleState(null), null);
+  assert.equal(sanitizeScheduleState('x'), null);
+  assert.equal(sanitizeScheduleState([]), null);
+  const bad = sanitizeScheduleState({ items: [{ title: 'missing-fields' }] });
+  assert.equal(bad.items.length, 0, 'invalid entries should be dropped');
+});
+
+test('template merge: explicit admin config wins, persisted layer only fills unset fields (restore priority)', () => {
+  const pluginRaw = { whitelist: ['main'], allSessions: false, timezone: 'Asia/Shanghai' };
   const persisted = sanitizeTemplateState({ timezone: 'UTC', budgetChars: 3000 });
-  const merged = resolveConfig({ ...pluginRaw, ...persisted });
+  const merged = resolveConfig({ ...persisted, ...pluginRaw });
   assert.deepEqual(merged.whitelist, ['main']);
-  assert.equal(merged.defaultAgentId, 'main');
-  assert.equal(merged.timezone, 'UTC');
-  assert.equal(merged.budgetChars, 3000);
+  assert.equal(merged.timezone, 'Asia/Shanghai', 'admin-explicit timezone should win over the persisted template');
+  assert.equal(merged.budgetChars, 3000, 'budgetChars not set by the admin is filled from the persisted template');
 });
 
-test('sanitizeTemplateState：非对象/非法输入回 null', () => {
+test('sanitizeTemplateState: non-object/invalid input → null', () => {
   assert.equal(sanitizeTemplateState(null), null);
   assert.equal(sanitizeTemplateState(undefined), null);
   assert.equal(sanitizeTemplateState('x'), null);
   assert.equal(sanitizeTemplateState([]), null);
 });
 
-test('管理员开关不进模板持久化（allowSharedSchedule/allowTemplateWrites 恒来自 pluginConfig）', () => {
-  const cfg = resolveConfig({ allowSharedSchedule: true, allowTemplateWrites: true, timezone: 'UTC' });
+test('admin switches do not enter template persistence (whitelist/allSessions always from pluginConfig)', () => {
+  const cfg = resolveConfig({ whitelist: ['main'], allSessions: true, timezone: 'UTC' });
   const t = templateFromConfig(cfg);
-  assert.equal('allowSharedSchedule' in t, false, '模板不应包含 allowSharedSchedule');
-  assert.equal('allowTemplateWrites' in t, false, '模板不应包含 allowTemplateWrites');
-  const round = sanitizeTemplateState({ allowSharedSchedule: true, allowTemplateWrites: true, timezone: 'UTC' });
-  assert.equal('allowSharedSchedule' in round, false, '恶意模板携带的 allowSharedSchedule 也应被剥离');
-  assert.equal('allowTemplateWrites' in round, false, '恶意模板携带的 allowTemplateWrites 也应被剥离');
+  assert.equal('whitelist' in t, false, 'template should not contain whitelist');
+  assert.equal('allSessions' in t, false, 'template should not contain allSessions');
+  const round = sanitizeTemplateState({ whitelist: ['evil'], allSessions: true, timezone: 'UTC' });
+  assert.equal('whitelist' in round, false, 'whitelist smuggled by a malicious template should also be stripped');
+  assert.equal('allSessions' in round, false, 'allSessions smuggled by a malicious template should also be stripped');
 });
 
-test('voiceOutput 不进模板持久化（agent 级开关，仅 scope=agent 可改）', () => {
+test('voiceOutput does not enter template persistence (agent-level switch, scope=agent only)', () => {
   const cfg = resolveConfig({ voiceOutput: true, timezone: 'UTC' });
   const t = templateFromConfig(cfg);
-  assert.equal('voiceOutput' in t, false, '模板不应包含 voiceOutput');
+  assert.equal('voiceOutput' in t, false, 'template should not contain voiceOutput');
   const round = sanitizeTemplateState({ voiceOutput: true, timezone: 'UTC' });
-  assert.equal('voiceOutput' in round, false, '恶意模板携带的 voiceOutput 也应被剥离');
+  assert.equal('voiceOutput' in round, false, 'voiceOutput smuggled by a malicious template should also be stripped');
 });

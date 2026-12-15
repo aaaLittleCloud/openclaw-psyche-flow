@@ -34,16 +34,21 @@ export class AgentStateStore {
   private readonly backend: AgentStoreBackend;
   private readonly cache = new Map<string, AgentState>();
   private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly pending = new Map<string, AgentState>();
+  private readonly writing = new Set<string>();
+  /** In-flight register per key (including a write that already timed out but is still settling). */
+  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly writeTimeoutMs: number;
   private readonly getTemplate?: () => ResolvedConfig | null | undefined;
 
-  constructor(backend: AgentStoreBackend, getTemplate?: () => ResolvedConfig | null | undefined) {
+  constructor(
+    backend: AgentStoreBackend,
+    getTemplate?: () => ResolvedConfig | null | undefined,
+    writeTimeoutMs = WRITE_TIMEOUT_MS,
+  ) {
     this.backend = backend;
     this.getTemplate = getTemplate;
-  }
-
-  /** Synchronous cache read (dedicated to the before_prompt_build injection path); returns undefined on miss. */
-  peek(agentId: string): AgentState | undefined {
-    return this.cache.get(agentKeyOf(agentId));
+    this.writeTimeoutMs = writeTimeoutMs;
   }
 
   /** Read agent state: cache or store; no record → default state (not persisted). */
@@ -65,20 +70,94 @@ export class AgentStateStore {
     return state;
   }
 
-  /** Write agent state: update cache then best-effort persist; on timeout degrade to background write. */
+  /**
+   * Write agent state: update the cache synchronously (the cache is always authoritative), then enqueue a
+   * background persist and return immediately — it never awaits the backend, so a slow or hung backend
+   * cannot add user-visible latency to before_prompt_build / agent_end. Persistence is single-flight per
+   * key with coalescing (only the newest value is written) and a per-write timeout that self-heals a hung
+   * register by moving on to the next value.
+   */
   async set(agentId: string, state: AgentState): Promise<void> {
     const key = agentKeyOf(agentId);
     const cleaned = sanitizeAgentState(state);
     if (!cleaned.agentId) cleaned.agentId = agentId;
     this.cachePut(key, cleaned);
+    this.pending.set(key, cleaned);
+    this.kick(key);
+  }
+
+  /** Start the per-key persist loop if it is not already running. */
+  private kick(key: string): void {
+    if (this.writing.has(key)) return;
+    this.writing.add(key);
+    void this.drain(key);
+  }
+
+  /**
+   * Persist the newest value for a key until no newer value is pending. Writes are strictly serialized
+   * per key: before submitting the next value, drain awaits the previous in-flight register (bounded by
+   * writeTimeoutMs), so a slow-but-alive orphan cannot complete out of order and overwrite a newer value.
+   * A genuinely hung orphan exceeds that wait and is left behind (self-healing); the in-flight write is
+   * still tracked so flushAll can await it.
+   */
+  private async drain(key: string): Promise<void> {
     try {
-      await Promise.race([
-        this.backend.register(key, cleaned),
-        new Promise((_resolve) => setTimeout(() => _resolve('timeout'), WRITE_TIMEOUT_MS)),
-      ]);
-    } catch (error) {
-      // Persist failure is only diagnosed, never rethrown (the cache is already updated, this turn still works).
-      console.warn('psyche-flow: state persist failed', error);
+      let value = this.pending.get(key);
+      while (value !== undefined) {
+        // Wait for the previous in-flight write to settle before submitting the next (bounded), so a
+        // timed-out orphan cannot finish after a newer value and overwrite it.
+        const prev = this.inFlight.get(key);
+        if (prev) {
+          await Promise.race([prev, new Promise<void>((resolve) => setTimeout(resolve, this.writeTimeoutMs))]);
+        }
+        this.pending.delete(key);
+        const tracked = this.trackRegister(key, value);
+        this.inFlight.set(key, tracked);
+        // Single-write timeout: move on without waiting for `tracked`, but it stays in inFlight so
+        // flush/flushAll (and the next value's prev-wait) can still await it.
+        await Promise.race([tracked, new Promise<void>((resolve) => setTimeout(resolve, this.writeTimeoutMs))]);
+        value = this.pending.get(key);
+      }
+    } finally {
+      this.writing.delete(key);
+      if (this.pending.has(key)) this.kick(key);
+    }
+  }
+
+  /** Submit one write and return a Promise that removes itself from inFlight once settled (still the latest). */
+  private trackRegister(key: string, value: AgentState): Promise<void> {
+    let tracked!: Promise<void>;
+    tracked = this.backend.register(key, value)
+      .catch((error) => {
+        console.warn('psyche-flow: state persist failed', error);
+      })
+      .finally(() => {
+        if (this.inFlight.get(key) === tracked) this.inFlight.delete(key);
+      });
+    return tracked;
+  }
+
+  /**
+   * Wait until the agent's pending writes have settled (bounded by timeoutMs, default WRITE_TIMEOUT_MS).
+   * Useful for graceful shutdown and tests; never throws.
+   */
+  async flush(agentId: string, timeoutMs = WRITE_TIMEOUT_MS): Promise<void> {
+    const key = agentKeyOf(agentId);
+    const deadline = Date.now() + timeoutMs;
+    while ((this.writing.has(key) || this.pending.has(key) || this.inFlight.has(key)) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
+  /**
+   * Wait until every agent's pending writes have settled (bounded by timeoutMs). This is the graceful-
+   * shutdown path: since set() is fire-and-forget, the very last write before the process exits can
+   * otherwise be lost — flushAll gives the in-flight drain loops a chance to finish. Never throws.
+   */
+  async flushAll(timeoutMs = WRITE_TIMEOUT_MS): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while ((this.writing.size > 0 || this.pending.size > 0 || this.inFlight.size > 0) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
     }
   }
 
@@ -108,5 +187,20 @@ export class AgentStateStore {
       if (this.locks.get(key) === tail) this.locks.delete(key);
     });
     return run;
+  }
+
+  /**
+   * Atomic read-modify-write for an agent: read the latest state, pass it to `fn` (which mutates it
+   * in place and returns a result), then persist it — all serialized under the same per-agent lock the
+   * hooks use, so tool writes cannot interleave with hook writes. If `fn` throws, the state is NOT
+   * persisted and the error propagates. Returns fn's result.
+   */
+  async mutate<T>(agentId: string, fn: (state: AgentState) => Promise<T> | T): Promise<T> {
+    return this.withAgentLock(agentId, async () => {
+      const state = await this.get(agentId);
+      const result = await fn(state);
+      await this.set(agentId, state);
+      return result;
+    });
   }
 }

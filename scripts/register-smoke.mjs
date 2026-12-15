@@ -1,9 +1,10 @@
-// 注册逻辑冒烟：用模拟 api 调 register()，断言钩子与工具被正确注册。
+// Registration smoke: call register() with a mock api, assert hooks and tools are registered correctly.
 import entry from "../dist/index.js";
 
 const hooks = [];
 const tools = [];
 const keyedStores = [];
+let disposeFn = null;
 
 const fakeStore = {
   lookup: async () => undefined,
@@ -12,12 +13,12 @@ const fakeStore = {
 };
 
 const api = {
-  pluginConfig: { whitelist: ["main"], defaultAgentId: "main" },
+  pluginConfig: { whitelist: ["main"] },
   registrationMode: "full",
   on: (name, handler) => hooks.push({ name, handler }),
   registerTool: (tool) => {
     if (typeof tool === 'function') {
-      // factory 形式：注入可信会话上下文后展开工具数组
+      // factory form: inject the trusted session context and spread the tool array
       const built = tool({ agentId: 'main', sessionKey: 'agent:main', sessionId: 's1', inputProvenance: { kind: 'external_user' } });
       if (Array.isArray(built)) tools.push(...built);
       else if (built) tools.push(built);
@@ -36,23 +37,27 @@ const api = {
       complete: async () => ({ text: "" }),
     },
   },
+  lifecycle: {
+    onDispose: (fn) => { disposeFn = fn; return () => {}; },
+  },
 };
 
 entry.register(api);
 
-// 场景二：cli-metadata 注册阶段，宿主隔离运行时（访问即抛错）。register 应提前返回、不触碰
-// api.runtime、不注册钩子与工具；否则插件会进入 dormant（线上日志三层故障的根因之一）。
+// Scenario 2: cli-metadata registration stage, the host isolates the runtime (accessing it throws).
+// register should return early, not touch api.runtime, and not register hooks or tools; otherwise the
+// plugin enters dormant (one root cause of a three-layer production log failure).
 let cliMetaOk = false;
 {
   let runtimeTouched = false;
   const cliMetaApi = {
     pluginConfig: {},
     registrationMode: "cli-metadata",
-    on: () => { throw new Error("cli-metadata 阶段不应注册钩子"); },
-    registerTool: () => { throw new Error("cli-metadata 阶段不应注册工具"); },
+    on: () => { throw new Error("should not register hooks during cli-metadata"); },
+    registerTool: () => { throw new Error("should not register tools during cli-metadata"); },
     runtime: {
       state: {
-        openKeyedStoreV2: () => { runtimeTouched = true; throw new Error("cli-metadata 阶段不应触碰 runtime"); },
+        openKeyedStoreV2: () => { runtimeTouched = true; throw new Error("should not touch runtime during cli-metadata"); },
       },
       subagent: { complete: async () => ({ text: "" }) },
     },
@@ -78,9 +83,22 @@ const expectTools = [
 const hooksOk = expectHooks.every((h) => hooks.some((x) => x.name === h));
 const toolsOk = expectTools.every((t) => names.includes(t));
 const storeOk = keyedStores.some((s) => s.namespace === "psyche-flow" && s.maxEntries === 64)
-  && keyedStores.some((s) => s.namespace === "psyche-flow-template");
+  && keyedStores.some((s) => s.namespace === "psyche-flow-template")
+  && keyedStores.some((s) => s.namespace === "psyche-flow-schedule");
 
-// 运行时冒烟：真实触发两个钩子，确认注入有输出、agent_end 不抛错。
+// P0 contract: the disposer registered via onDispose must return a Promise (the host awaits its return
+// value; otherwise shutdown does not wait for flushAll, causing "fake await" data loss). Call it once here,
+// assert it returns a Promise and settles normally.
+let disposeOk = false;
+try {
+  const d = disposeFn?.();
+  disposeOk = typeof disposeFn === "function" && d instanceof Promise;
+  if (disposeOk) await d;
+} catch (error) {
+  console.error("DISPOSE SMOKE: dispose() threw", error);
+}
+
+// Runtime smoke: actually fire the two hooks, confirm the injection has output and agent_end does not throw.
 const beforeBuild = hooks.find((h) => h.name === "before_prompt_build");
 const agentEnd = hooks.find((h) => h.name === "agent_end");
 const ctx = {
@@ -106,7 +124,7 @@ try {
   );
   endOk = true;
 
-  // 工具冒烟：真实调用 psyche_config_query，确认 execute 返回 ok。
+  // Tool smoke: actually call psyche_config_query, confirm execute returns ok.
   const configQuery = tools.find((t) => t.name === "psyche_config_query");
   const toolRes = await configQuery.execute("c1", {});
   toolOk = !!(toolRes && toolRes.details && toolRes.details.ok === true);
@@ -115,10 +133,10 @@ try {
   console.error("RUNTIME SMOKE: hook/tool invocation threw", error);
 }
 
-if (hooksOk && toolsOk && storeOk && injectOk && endOk && toolOk && cliMetaOk) {
+if (hooksOk && toolsOk && storeOk && injectOk && endOk && toolOk && cliMetaOk && disposeOk) {
   console.log("SMOKE: PASS");
   process.exit(0);
 } else {
-  console.error("SMOKE: FAIL", { hooksOk, toolsOk, storeOk, injectOk, endOk, toolOk, cliMetaOk });
+  console.error("SMOKE: FAIL", { hooksOk, toolsOk, storeOk, injectOk, endOk, toolOk, cliMetaOk, disposeOk });
   process.exit(1);
 }

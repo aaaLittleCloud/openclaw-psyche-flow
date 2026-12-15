@@ -1,102 +1,63 @@
 /**
- * openclaw-psyche-flow — sleepiness model (ported from DSH lib/energy.mjs, UNIFIED-SLEEPINESS §1/§2 revised).
+ * openclaw-psyche-flow — sleepiness model.
  *
- * A single sleepiness variable (0 = fully awake, 100 = exhausted), non-decreasing except during
- * sleep/rest: during an activity it changes by the schedule type's sleepinessPerHour (sleep/rest
- * decrease, work/sport etc. increase); with no activity or normal it slowly rises by idlePerHour
- * (default +2/h); replies add sleepiness per character. No convergence term. Pure functions:
- * advanceSleepiness returns {sleepiness, sleepinessAt}, drainForReply returns the new value.
+ * A single sleepiness variable (0 = fully awake, 100 = exhausted). Sleepiness moves from two sources:
+ *  ① model-defined rate — while the agent is awake, sleepiness drifts by `state.sleepinessRate`
+ *     (per-hour rate, ±, negative = recover). The model sets the rate at each emotion update based on
+ *     the conversation and the current activity's mental load; between updates the last rate holds.
+ *  ② reply drain — replies add sleepiness per character (sleepinessCfg.drainPerReplyChar).
+ * Pure functions, never throw.
  */
-import { clamp } from './utils.js';
-import { currentActivity, type ScheduleType } from './schedule.js';
+import { clamp, num } from './utils.js';
 
-/** Numeric field: non-finite falls back to default, otherwise clamped to [min,max]. */
-function num(v: unknown, def: number, min: number, max: number): number {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return def;
-  return clamp(n, min, max);
-}
-
-/** Sleepiness config. */
+/** Sleepiness config (model-driven rate lives on state, not here). */
 export interface SleepinessCfg {
   drainPerReplyChar: number;
-  idlePerHour: number;
-}
-
-/** Schedule type definition (hourly sleepiness rate + emotion bias). */
-export interface ScheduleTypeDef {
-  id: ScheduleType;
-  name: string;
-  sleepinessPerHour: number;
-  emotionBias: Record<string, number> | null;
 }
 
 /**
- * Sanitize sleepiness config: {drainPerReplyChar 0..1 default 0.01 (added per reply char, positive = sleepier),
- * idlePerHour 0..20 default 2 (added per hour with no activity / normal periods)}.
+ * Sanitize sleepiness config: {drainPerReplyChar 0..1 default 0.01 (added per reply char, positive =
+ * sleepier)}. The per-hour drift rate is held on state as `sleepinessRate`.
  */
 export function sanitizeSleepinessCfg(raw: unknown): SleepinessCfg {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
-  return {
-    drainPerReplyChar: num(r.drainPerReplyChar, 0.01, 0, 1),
-    idlePerHour: num(r.idlePerHour, 2, 0, 20),
-  };
+  return { drainPerReplyChar: num(r.drainPerReplyChar, 0.01, 0, 1) };
 }
 
-/** Default hourly sleepiness rate (fallback when scheduleTypes is missing, aligned with DSH DEFAULTS.scheduleTypes). */
-const DEFAULT_SLEEPINESS_PER_HOUR: Readonly<Record<ScheduleType, number>> = Object.freeze({
-  sleep: -12,
-  rest: -6,
-  work: 6,
-  sport: 8,
-  social: 3,
-  leisure: 2,
-  normal: 0,
-});
+/** Rate bounds (per hour): the model's sleepinessRate is clamped here and on write. */
+export const SLEEPINESS_RATE_MIN = -20;
+export const SLEEPINESS_RATE_MAX = 20;
+
+/** Sanitize a model-defined sleepiness rate: finite → clamp to ±20/h, invalid → 0 (hold steady). */
+export function sanitizeSleepinessRate(raw: unknown): number {
+  const n = Number(raw);
+  return Number.isFinite(n) ? clamp(n, SLEEPINESS_RATE_MIN, SLEEPINESS_RATE_MAX) : 0;
+}
 
 /** Minimal state shape consumable by advanceSleepiness. */
 export interface SleepinessStateLike {
   sleepiness?: unknown;
   sleepinessAt?: unknown;
+  sleepinessRate?: unknown;
 }
 
 /**
- * Advance sleepiness (non-decreasing, only sleep/rest decrease it): over Δt=(now-sleepinessAt)/3600e3 hours,
- * current activity non-normal and present in scheduleTypes → v += sleepinessPerHour·Δt (unconfigured → 0);
- * no activity or normal → v += cfg.idlePerHour·Δt (slow rise); clamp 0..100, no convergence term.
+ * Advance sleepiness over Δt=(now-sleepinessAt) by the model-defined hourly rate:
+ * sleepiness += rate·ΔtHours (linear), then clamp 0..100. Δt is capped at 7 days so a long absence
+ * cannot integrate an unbounded stretch; between emotion updates the last rate holds.
+ * Returns {sleepiness, sleepinessAt} without mutating the input.
  */
-export function advanceSleepiness(
-  state: SleepinessStateLike,
-  cfg: unknown,
-  scheduleItems: unknown,
-  now: unknown,
-  timezone: unknown,
-  scheduleTypes?: ScheduleTypeDef[],
-): { sleepiness: number; sleepinessAt: number } {
-  const c = sanitizeSleepinessCfg(cfg);
+const RATE_CAP_MS = 7 * 1440 * 60_000;
+export function advanceSleepiness(state: SleepinessStateLike, now: unknown): { sleepiness: number; sleepinessAt: number } {
   const st = (state && typeof state === 'object' && !Array.isArray(state)) ? state as Record<string, unknown> : {};
   const to = Number.isFinite(now as number) ? Number(now) : Date.now();
   const from = Number.isFinite(st.sleepinessAt as number) ? Number(st.sleepinessAt) : to;
   const nextAt = to > from ? to : from;
   let v = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : 0;
   if (to > from) {
-    const dt = (to - from) / 3600e3;
-    const ca = currentActivity(scheduleItems, to, timezone);
-    if (ca.kind === 'item' && ca.item.type !== 'normal') {
-      const def = Array.isArray(scheduleTypes)
-        ? scheduleTypes.find((d) => d && typeof d === 'object' && d.id === ca.item.type)
-        : undefined;
-      if (def && Number.isFinite(def.sleepinessPerHour)) {
-        v += clamp(def.sleepinessPerHour, -20, 20) * dt;
-      } else if (!Array.isArray(scheduleTypes)) {
-        const rate = DEFAULT_SLEEPINESS_PER_HOUR[ca.item.type];
-        if (Number.isFinite(rate)) v += clamp(rate, -20, 20) * dt;
-      }
-      // Unconfigured type → rate 0, no change.
-    } else {
-      v += c.idlePerHour * dt;
-    }
-    v = clamp(v, 0, 100);
+    const dtMs = Math.min(to - from, RATE_CAP_MS);
+    const rate = sanitizeSleepinessRate(st.sleepinessRate);
+    v += rate * (dtMs / 3_600_000);
   }
   return { sleepiness: clamp(v, 0, 100), sleepinessAt: nextAt };
 }

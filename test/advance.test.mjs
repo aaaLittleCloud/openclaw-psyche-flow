@@ -1,115 +1,93 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyActivityEmotionDrift, advanceAgentState } from '../src/advance.ts';
+import { advanceAgentState } from '../src/advance.ts';
 import { resolveConfig } from '../src/config.ts';
-import { defaultAgentState, resolveAgentState } from '../src/state.ts';
+import { defaultAgentState } from '../src/state.ts';
 import { normalizeEmotions } from '../src/emotions.ts';
 
 const TZ = 'Asia/Shanghai';
-const TUE_1803 = Date.UTC(2026, 11, 1, 10, 3, 28); // 2026-12-01 18:03 CST，周二
+const TUE_1803 = Date.UTC(2026, 11, 1, 10, 3, 28); // 2026-12-01 18:03 CST, Tuesday
 const cfg = resolveConfig({ timezone: TZ });
-
-// 进行中的工作活动（工作日 17:00–19:00）
-const WORK_ITEM = [{ id: 'w1', title: '工作', weekday: 2, start: '17:00', end: '19:00', type: 'work', note: '' }];
 
 function baseState() {
   const s = defaultAgentState('adv');
-  s.updatedAt = TUE_1803 - 3600e3; // 1 小时前
+  s.updatedAt = TUE_1803 - 3600e3; // 1 hour ago
   s.sleepinessAt = TUE_1803 - 3600e3;
-  s.emotions = normalizeEmotions({ joy: 0, sadness: 0, anger: 0, calm: 1, fear: 0, disgust: 0, surprise: 0, contempt: 0 });
   return s;
 }
 
-test('applyActivityEmotionDrift：进行中工作活动让情绪向 bias 漂移（calm 降、anger/fear 升）', () => {
+test('advanceAgentState: emotions decay by half-life + model growth rate logistic growth (calm=remainder)', () => {
   const s = baseState();
-  const out = applyActivityEmotionDrift(s, TUE_1803, s.updatedAt, WORK_ITEM, cfg.scheduleTypes, TZ);
-  assert.ok(out.emotions.calm < s.emotions.calm, 'calm 应下降');
-  assert.ok(out.emotions.anger > s.emotions.anger, 'anger 应上升');
-  assert.ok(out.emotions.fear > s.emotions.fear, 'fear 应上升');
-  // 归一化仍和恒 1
-  const sum = Object.values(out.emotions).reduce((a, b) => a + b, 0);
-  assert.ok(Math.abs(sum - 1) < 1e-6, '漂移后仍归一化');
-});
-
-test('applyActivityEmotionDrift：无进行中活动时不改变情绪', () => {
-  const s = baseState();
-  const out = applyActivityEmotionDrift(s, TUE_1803, s.updatedAt, [], cfg.scheduleTypes, TZ);
-  assert.deepEqual(out.emotions, s.emotions);
-});
-
-test('applyActivityEmotionDrift：elapsedHours≤0 不漂移', () => {
-  const s = baseState();
-  const out = applyActivityEmotionDrift(s, TUE_1803, TUE_1803 + 1000, WORK_ITEM, cfg.scheduleTypes, TZ);
-  assert.deepEqual(out.emotions, s.emotions);
-});
-
-test('applyActivityEmotionDrift：无 bias 的活动类型（normal）不漂移', () => {
-  const s = baseState();
-  const normal = [{ id: 'n1', title: '其他', weekday: 2, start: '17:00', end: '19:00', type: 'normal', note: '' }];
-  const out = applyActivityEmotionDrift(s, TUE_1803, s.updatedAt, normal, cfg.scheduleTypes, TZ);
-  assert.deepEqual(out.emotions, s.emotions);
-});
-
-test('advanceAgentState：完整推进 updatedAt/sleepinessAt 前进到 now，且情绪随时间衰减', () => {
-  const s = baseState();
-  // 初始非平静情绪较大，半衰期 4h 的 joy，经过 1 小时会衰减
-  s.emotions = normalizeEmotions({ joy: 0.6, sadness: 0, anger: 0, calm: 0.2, fear: 0, disgust: 0, surprise: 0.1, contempt: 0.1 });
-  const out = advanceAgentState(s, cfg, WORK_ITEM, TUE_1803);
+  s.emotionGrowth = { joy: 0.5 };
+  const out = advanceAgentState(s, cfg, TUE_1803);
   assert.equal(out.updatedAt, TUE_1803);
   assert.equal(out.sleepinessAt, TUE_1803);
-  // joy 经过 1 小时指数衰减（半衰期 4h → 乘 2^(-1/4)≈0.84，且因 calm=余量再归一，joy 会再被压缩）
-  assert.ok(out.emotions.joy < s.emotions.joy, 'joy 应随时间衰减');
+  // joy grows from 0 by rate·(1-p)·Δt to 0.5, then normalized with calm=1 → joy=1/3, calm=2/3
+  assert.ok(Math.abs(out.emotions.joy - 1 / 3) < 1e-9);
+  assert.ok(Math.abs(out.emotions.calm - 2 / 3) < 1e-9);
   assert.ok(Math.abs(Object.values(out.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-6);
 });
 
-test('advanceAgentState：掷骰使用agent 级 randomEvents（非 config 模板）', () => {
+test('advanceAgentState: with no growth rate, emotions decay over time (calm=remainder)', () => {
   const s = baseState();
-  s.randomEvents = [
-    { id: 'custom', name: '自定义', text: '自定义事件', cron: '* * * * *', probability: 1, cooldownDays: 0, durationMinutes: 60, sleepinessDelta: 10, emotionDeltas: { joy: 0.3 }, exclusiveGroup: '' },
-  ];
-  s.randomEventsEnabled = true;
-  // 每分钟都触发（probability=1），18:03 会命中
-  const out = advanceAgentState(s, cfg, [], TUE_1803);
-  assert.equal(out.activeEffects.length, 1, '自定义agent 级事件应触发并产生效果');
-  assert.equal(out.activeEffects[0].name, '自定义');
+  s.emotions = normalizeEmotions({ joy: 0.6, sadness: 0, anger: 0, calm: 0.2, fear: 0, disgust: 0, surprise: 0.1, contempt: 0.1 });
+  const out = advanceAgentState(s, cfg, TUE_1803);
+  assert.ok(out.emotions.joy < s.emotions.joy, 'joy should decay over time');
+  assert.ok(out.emotions.surprise < s.emotions.surprise, 'surprise (shorter half-life) decays faster');
+  assert.ok(Math.abs(Object.values(out.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-6);
 });
 
-test('advanceAgentState：randomEventsEnabled=false 时不掷骰', () => {
+test('advanceAgentState: model-defined sleepinessRate integrates linearly (no schedule type table)', () => {
+  const cfg = resolveConfig({ timezone: TZ });
+  const HOUR = 3600_000;
+  // rate 0 → no drift regardless of the clock window
+  const s = baseState();
+  s.sleepiness = 25;
+  const out = advanceAgentState(s, cfg, TUE_1803);
+  assert.equal(out.sleepiness, 25, 'rate 0 holds steady');
+  // -10/h over 2 hours → -20
+  const start = Date.UTC(2026, 11, 1, 15, 0, 0);
+  const n = defaultAgentState('adv-night');
+  n.updatedAt = start;
+  n.sleepinessAt = start;
+  n.sleepiness = 25;
+  n.sleepinessRate = -10;
+  const outNight = advanceAgentState(n, cfg, start + 2 * HOUR);
+  assert.ok(Math.abs(outNight.sleepiness - 5) < 1e-9, 'model rate recovers sleepiness');
+  // rate is preserved across the advance (it holds until the next emotion update)
+  assert.equal(outNight.sleepinessRate, -10);
+});
+
+test('advanceAgentState: dice roll uses agent-level randomEvents (records text+duration only, no numeric changes)', () => {
   const s = baseState();
   s.randomEvents = [
-    { id: 'x', name: 'x', text: 'x', cron: '* * * * *', probability: 1, cooldownDays: 0, durationMinutes: 60, sleepinessDelta: 10, emotionDeltas: {}, exclusiveGroup: '' },
+    { id: 'custom', name: 'Custom', text: 'Custom event', cron: '* * * * *', probability: 1, cooldownDays: 0, durationMinutes: 60, exclusiveGroup: '' },
+  ];
+  s.randomEventsEnabled = true;
+  // fires every minute (probability=1), hits at 18:03
+  const out = advanceAgentState(s, cfg, TUE_1803);
+  assert.equal(out.activeEffects.length, 1, 'the custom agent-level event should fire and record its effect');
+  assert.equal(out.activeEffects[0].name, 'Custom');
+  assert.equal(out.emotions.calm, 1, 'events no longer change emotion values (the model judges at the next update)');
+  assert.equal(out.sleepiness, 0, 'events no longer change sleepiness');
+});
+
+test('advanceAgentState: no dice roll when randomEventsEnabled=false', () => {
+  const s = baseState();
+  s.randomEvents = [
+    { id: 'x', name: 'x', text: 'x', cron: '* * * * *', probability: 1, cooldownDays: 0, durationMinutes: 60, exclusiveGroup: '' },
   ];
   s.randomEventsEnabled = false;
-  const out = advanceAgentState(s, cfg, [], TUE_1803);
+  const out = advanceAgentState(s, cfg, TUE_1803);
   assert.equal(out.activeEffects.length, 0);
 });
 
-test('defaultAgentState：agent 级 scheduleTypes 默认 unset，resolveAgentState 回退全局七类', () => {
-  const s = defaultAgentState('x');
-  assert.equal(s.scheduleTypes, undefined, '配置覆盖字段默认不落盘');
-  const resolved = resolveAgentState(s, cfg).scheduleTypes;
-  assert.equal(resolved.length, 7);
-  assert.deepEqual(resolved.map((t) => t.id), ['sleep', 'rest', 'work', 'sport', 'social', 'leisure', 'normal']);
-  assert.equal(resolved.find((t) => t.id === 'sleep').sleepinessPerHour, -12);
-  assert.equal(resolved.find((t) => t.id === 'rest').sleepinessPerHour, -6);
-  assert.equal(resolved.find((t) => t.id === 'work').sleepinessPerHour, 6);
-  assert.equal(resolved.find((t) => t.id === 'normal').sleepinessPerHour, 0);
-});
-
-test('defaultAgentState：初始困倦 = cfg.initialSleepiness，初始情绪 = baseline 归一化', () => {
-  const c = resolveConfig({ initialSleepiness: 30, emotions: { categories: [{ id: 'joy', baseline: 0.5 }] } });
+test('defaultAgentState: initial sleepiness=initialSleepiness, initial emotions fully calm, emotionGrowth={}', () => {
+  const c = resolveConfig({ initialSleepiness: 30, emotions: { categories: [{ id: 'joy', halfLifeHours: 2 }] } });
   const s = defaultAgentState('x', c);
   assert.equal(s.sleepiness, 30);
-  assert.ok(s.emotions.joy > 0.3, '初始情绪应反映自定义 baseline');
+  assert.equal(s.emotions.calm, 1, 'initial emotions should be fully calm');
+  assert.equal(s.emotions.joy, 0, 'non-calm emotions start at 0');
+  assert.deepEqual(s.emotionGrowth, {}, 'emotion growth rates start empty');
   assert.ok(Math.abs(Object.values(s.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-9);
-});
-
-test('advanceAgentState：使用agent 级 scheduleTypes 速率（非 config 模板）', () => {
-  const s = baseState();
-  // agent 级把 work 速率改为 0（config 模板仍是 +6/小时）
-  s.scheduleTypes = resolveAgentState(s, cfg).scheduleTypes.map((t) => (t.id === 'work' ? { ...t, sleepinessPerHour: 0 } : t));
-  s.sleepiness = 10;
-  const out = advanceAgentState(s, cfg, WORK_ITEM, TUE_1803);
-  // work 进行中 1 小时，agent 级速率 0 → 困倦保持 10（若误用 config 模板 +6 会变成 16）
-  assert.equal(out.sleepiness, 10);
 });

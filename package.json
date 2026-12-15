@@ -1,8 +1,8 @@
 {
   "name": "openclaw-psyche-flow",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "type": "module",
-  "description": "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a classified schedule and cron random events, injected per turn and maintained through model tools.",
+  "description": "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a daily schedule and cron random events, injected per turn and maintained through model tools.",
   "license": "MIT",
   "author": "aaaLittleCloud",
   "repository": {

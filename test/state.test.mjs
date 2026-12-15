@@ -5,34 +5,53 @@ import { resolveConfig } from '../src/config.ts';
 
 const CONFIG_FIELDS = [
   'sleepinessCfg', 'timezone', 'budgetChars', 'refreshMinutes', 'emotionUpdate',
-  'emotionCategories', 'scheduleTypes', 'randomEvents', 'randomEventsEnabled', 'voiceOutput',
+  'emotionCategories', 'randomEvents', 'randomEventsEnabled', 'voiceOutput',
 ];
 
-test('defaultAgentState：配置覆盖字段一律 unset（不落盘）', () => {
+test('defaultAgentState: config-override fields are all unset (not persisted)', () => {
   const s = defaultAgentState('s1', resolveConfig({}));
   for (const k of CONFIG_FIELDS) {
-    assert.equal(s[k], undefined, `${k} 应 unset`);
+    assert.equal(s[k], undefined, `${k} should be unset`);
   }
-  // 运行时字段仍存在
+  // runtime fields still present
   assert.equal(s.agentId, 's1');
   assert.equal(typeof s.emotions.calm, 'number');
   assert.equal(Array.isArray(s.scheduleItems), true);
+  assert.equal(s.scheduleItems.length, 0, 'schedule starts empty — no built-in type table');
+  assert.equal(s.sleepinessRate, 0, 'sleepiness rate starts at 0 (steady) until the model sets it');
+  assert.deepEqual(s.emotionGrowth, {}, 'emotion growth rates start empty');
 });
 
-test('sanitizeAgentState：未显式覆盖时不补写配置字段（保持 unset）', () => {
+test('defaultAgentState: schedule starts empty (sleepiness recovery is model-driven, not a built-in entry)', () => {
+  const s = defaultAgentState('s1', resolveConfig({}));
+  assert.deepEqual(s.scheduleItems, []);
+});
+
+test('sanitizeAgentState: missing scheduleItems → empty; user schedule kept as-is', () => {
+  const { scheduleItems: _omit, ...withoutField } = defaultAgentState('s1');
+  const cleaned = sanitizeAgentState(withoutField);
+  assert.equal(cleaned.scheduleItems.length, 0, 'no default sleep re-added');
+
+  const withEntry = { ...defaultAgentState('s1'), scheduleItems: [{ id: 'w', title: 'Work', weekday: 1, start: '09:00', end: '18:00' }] };
+  const cleanedWork = sanitizeAgentState(withEntry);
+  assert.equal(cleanedWork.scheduleItems.length, 1, 'user schedule kept as-is');
+  assert.ok(cleanedWork.scheduleItems.some((i) => i.id === 'w'));
+});
+
+test('sanitizeAgentState: does not write config fields when not explicitly overridden (stays unset)', () => {
   const s = defaultAgentState('s1');
   const cleaned = sanitizeAgentState(s);
-  for (const k of CONFIG_FIELDS) assert.equal(cleaned[k], undefined, `${k} 应保持 unset`);
+  for (const k of CONFIG_FIELDS) assert.equal(cleaned[k], undefined, `${k} should stay unset`);
 });
 
-test('sanitizeAgentState：显式覆盖保留并清洗；非法标量回 unset', () => {
+test('sanitizeAgentState: keeps and cleans explicit overrides; invalid scalar reverts to unset', () => {
   const raw = {
     ...defaultAgentState('s1'),
     timezone: 'UTC',
     budgetChars: 3000,
     voiceOutput: true,
     randomEventsEnabled: false,
-    // 非法标量：应回 unset
+    // invalid scalar: should revert to unset
     refreshMinutes: 'garbage',
   };
   const cleaned = sanitizeAgentState(raw);
@@ -40,91 +59,103 @@ test('sanitizeAgentState：显式覆盖保留并清洗；非法标量回 unset',
   assert.equal(cleaned.budgetChars, 3000);
   assert.equal(cleaned.voiceOutput, true);
   assert.equal(cleaned.randomEventsEnabled, false);
-  assert.equal(cleaned.refreshMinutes, undefined, '非法 refreshMinutes 应回 unset');
-  // 未提供的仍 unset
+  assert.equal(cleaned.refreshMinutes, undefined, 'invalid refreshMinutes should revert to unset');
+  // fields not provided stay unset
   assert.equal(cleaned.sleepinessCfg, undefined);
-  assert.equal(cleaned.scheduleTypes, undefined);
 });
 
-test('sanitizeAgentState：对象型覆盖存在时清洗（子字段回退默认）', () => {
-  const raw = { ...defaultAgentState('s1'), sleepinessCfg: { drainPerReplyChar: 0.05 } };
+test('sanitizeAgentState: cleans object overrides when present (sleepinessCfg keeps only drainPerReplyChar)', () => {
+  const raw = { ...defaultAgentState('s1'), sleepinessCfg: { drainPerReplyChar: 0.05, idlePerHour: 9 } };
   const cleaned = sanitizeAgentState(raw);
-  assert.equal(cleaned.sleepinessCfg.drainPerReplyChar, 0.05);
-  assert.equal(cleaned.sleepinessCfg.idlePerHour, 2, '缺失子字段回退默认');
+  assert.deepEqual(cleaned.sleepinessCfg, { drainPerReplyChar: 0.05 }, 'unknown keys removed');
 });
 
-test('resolveAgentState：unset 字段回退全局，显式覆盖优先', () => {
+test('sanitizeAgentState: sleepinessRate clamped ±20, emotionGrowth keeps only 8 keys 0..1 and drops calm', () => {
+  const raw = {
+    ...defaultAgentState('s1'),
+    sleepinessRate: 999,
+    emotionGrowth: { joy: 0.5, calm: 0.9, junk: 3, anger: -1, surprise: 2, sadness: 'x' },
+  };
+  const cleaned = sanitizeAgentState(raw);
+  assert.equal(cleaned.sleepinessRate, 20, 'rate clamped to +20/h');
+  assert.equal(sanitizeAgentState({ ...defaultAgentState('s1'), sleepinessRate: -999 }).sleepinessRate, -20);
+  assert.equal(sanitizeAgentState({ ...defaultAgentState('s1'), sleepinessRate: 'x' }).sleepinessRate, 0);
+  assert.deepEqual(cleaned.emotionGrowth, { joy: 0.5, anger: 0, surprise: 1 });
+});
+
+test('resolveAgentState: unset fields fall back to global, explicit override wins', () => {
   const cfg = resolveConfig({ timezone: 'UTC', budgetChars: 2000, voiceOutput: true });
   const s = defaultAgentState('s1', cfg);
   const r = resolveAgentState(s, cfg);
   assert.equal(r.timezone, 'UTC');
   assert.equal(r.budgetChars, 2000);
   assert.equal(r.voiceOutput, true);
-  assert.equal(r.sleepinessCfg.idlePerHour, 2);
+  assert.equal(r.sleepinessCfg.drainPerReplyChar, 0.01);
 
-  // 显式覆盖优先于全局
+  // explicit override wins over global
   s.timezone = 'Asia/Shanghai';
   s.voiceOutput = false;
   const r2 = resolveAgentState(s, cfg);
   assert.equal(r2.timezone, 'Asia/Shanghai');
   assert.equal(r2.voiceOutput, false);
-  assert.equal(r2.budgetChars, 2000, '未覆盖字段仍回退全局');
+  assert.equal(r2.budgetChars, 2000, 'unoverridden fields still fall back to global');
 });
 
-test('resolveAgentState：不修改入参 state（浅拷贝）', () => {
+test('resolveAgentState: does not mutate the input state (shallow copy)', () => {
   const cfg = resolveConfig({});
   const s = defaultAgentState('s1', cfg);
   const r = resolveAgentState(s, cfg);
   assert.notEqual(r, s);
-  assert.equal(s.timezone, undefined, '入参 state 的 unset 字段不被写回');
-  assert.equal(r.timezone, cfg.timezone, '未配置 timezone 时回退系统时区');
+  assert.equal(s.timezone, undefined, 'the unset fields of the input state are not written back');
+  assert.equal(r.timezone, cfg.timezone, 'falls back to system timezone when timezone unset');
 });
 
-test('resolveConfig：未配置 timezone 时默认系统时区，显式配置优先', () => {
+test('resolveConfig: defaults to the system timezone when unset, explicit config wins', () => {
   const sys = Intl.DateTimeFormat().resolvedOptions().timeZone;
   assert.equal(resolveConfig({}).timezone, sys);
   assert.equal(resolveConfig({ timezone: 'Asia/Shanghai' }).timezone, 'Asia/Shanghai');
-  assert.equal(resolveConfig({ timezone: 'not-a-zone' }).timezone, sys, '非法时区回退系统时区');
+  assert.equal(resolveConfig({ timezone: 'not-a-zone' }).timezone, sys, 'invalid timezone falls back to system timezone');
 });
 
-test('sanitizeAgentState 往返：写入 unset 状态后读出仍 unset', () => {
+test('sanitizeAgentState round-trip: unset state stays unset after reload', () => {
   const s = defaultAgentState('s1');
   const persisted = JSON.parse(JSON.stringify(sanitizeAgentState(s)));
   assert.equal(persisted.timezone, undefined);
   const reloaded = sanitizeAgentState(persisted);
-  for (const k of CONFIG_FIELDS) assert.equal(reloaded[k], undefined, `${k} 应保持 unset`);
+  for (const k of CONFIG_FIELDS) assert.equal(reloaded[k], undefined, `${k} should stay unset`);
 });
 
-test('sanitizeAgentState：pendingExchange 清洗（升序、丢弃空白、text 截断 2000）', () => {
+test('sanitizeAgentState: pendingExchange cleaning (ascending, drop blank, text truncated to 2000)', () => {
   const now = Date.now();
   const raw = {
     ...defaultAgentState('s1'),
     pendingExchange: [
-      { at: now + 2000, text: '后' },
+      { at: now + 2000, text: 'after' },
       { at: now, text: '  ' },
-      { at: now + 1000, text: '中'.repeat(3000) },
-      { at: now + 500, text: '前' },
+      { at: now + 1000, text: 'm'.repeat(3000) },
+      { at: now + 500, text: 'before' },
     ],
   };
   const cleaned = sanitizeAgentState(raw);
-  assert.equal(cleaned.pendingExchange.length, 3, '空白项应丢弃');
-  assert.equal(cleaned.pendingExchange[0].text, '前');
-  assert.equal(cleaned.pendingExchange[1].text, '中'.repeat(2000), 'text 应截断到 2000');
-  assert.equal(cleaned.pendingExchange[2].text, '后');
+  assert.equal(cleaned.pendingExchange.length, 3, 'blank entries should be dropped');
+  assert.equal(cleaned.pendingExchange[0].text, 'before');
+  assert.equal(cleaned.pendingExchange[1].text, 'm'.repeat(2000), 'text should truncate to 2000');
+  assert.equal(cleaned.pendingExchange[2].text, 'after');
 });
 
-test('sanitizeAgentState：pendingExchange 截断至 50 条', () => {
+test('sanitizeAgentState: pendingExchange truncated to 50 (keeps the latest 50)', () => {
   const now = Date.now();
   const raw = { ...defaultAgentState('s1'), pendingExchange: Array.from({ length: 60 }, (_, i) => ({ at: now + i, text: `t${i}` })) };
   const cleaned = sanitizeAgentState(raw);
   assert.equal(cleaned.pendingExchange.length, 50);
-  assert.equal(cleaned.pendingExchange[49].text, 't49', '升序后保留最早的 50 条');
+  assert.equal(cleaned.pendingExchange[0].text, 't10', 'after sorting, keep the latest 50 (drop the oldest t0..t9)');
+  assert.equal(cleaned.pendingExchange[49].text, 't59');
 });
 
-test('resolveAgentState：emotionUpdate 回退全局时包含 minTurns', () => {
+test('resolveAgentState: emotionUpdate fallback to global includes minTurns', () => {
   const cfg = resolveConfig({ emotions: { minTurns: 5 } });
   const s = defaultAgentState('s1', cfg);
   const r = resolveAgentState(s, cfg);
   assert.equal(r.emotionUpdate.minTurns, 5);
-  assert.equal(s.emotionUpdate, undefined, '未显式覆盖时仍 unset');
+  assert.equal(s.emotionUpdate, undefined, 'still unset when not explicitly overridden');
 });

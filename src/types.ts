@@ -4,10 +4,10 @@
  * Agent state is the value at agent:<agentId> in openKeyedStoreV2, shape-checked by sanitizeAgentState.
  */
 import type { EmotionMap, EmotionCategory, EmotionUpdateCfg } from './emotions.js';
-import type { SleepinessCfg, ScheduleTypeDef } from './energy.js';
+import type { SleepinessCfg } from './energy.js';
 import type { ScheduleItem } from './schedule.js';
 
-/** Random event (scheduled mood event). */
+/** Random event (scheduled mood event). Effect is left to the model; only the trigger + text persist. */
 export interface RandomEvent {
   id: string;
   name: string;
@@ -16,8 +16,6 @@ export interface RandomEvent {
   probability: number;
   cooldownDays: number;
   durationMinutes: number;
-  sleepinessDelta: number;
-  emotionDeltas: Record<string, number>;
   exclusiveGroup: string;
 }
 
@@ -49,7 +47,7 @@ export interface PendingExchange {
  * lastMoodUpdate/moodHistory/activeEffects/eventLastHit/eventLastMinute/scheduleItems)
  * always exist;
  * "config-override" fields (sleepinessCfg/timezone/budgetChars/refreshMinutes/emotionUpdate/
- * emotionCategories/scheduleTypes/randomEvents/randomEventsEnabled/voiceOutput) default to
+ * emotionCategories/randomEvents/randomEventsEnabled/voiceOutput) default to
  * not persisted (unset), and only exist after an agent explicitly overrides them via
  * config_set scope=agent; on read, resolveAgentState(state, config) falls back to global values.
  */
@@ -57,8 +55,13 @@ export interface AgentState {
   version: 1;
   agentId: string;
   updatedAt: number;
+  resetEpoch: number;
   sleepiness: number;
   sleepinessAt: number;
+  /** Model-defined per-hour sleepiness rate (negative = recover); holds until the next emotion update. */
+  sleepinessRate: number;
+  /** Model-defined per-hour activation rate for each non-calm emotion (0..1); calm has no growth (remainder). */
+  emotionGrowth: Record<string, number>;
   sleepinessCfg?: SleepinessCfg;
   timezone?: string;
   budgetChars?: number;
@@ -73,7 +76,6 @@ export interface AgentState {
   eventLastHit: Record<string, number>;
   eventLastMinute: Record<string, number>;
   scheduleItems: ScheduleItem[];
-  scheduleTypes?: ScheduleTypeDef[];
   randomEvents?: RandomEvent[];
   randomEventsEnabled?: boolean;
   voiceOutput?: boolean;

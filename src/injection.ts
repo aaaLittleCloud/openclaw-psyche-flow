@@ -1,20 +1,22 @@
 /**
- * openclaw-psyche-flow — injection block assembly (from DSH lib/budget.mjs, persona/memory sections trimmed).
+ * openclaw-psyche-flow — injection block assembly.
  *
- * Fixed order: time/activity → mood → today status (effects) → upcoming schedule → sleepiness soft
- * guidance (instruction). Output is always ≤ state.budgetChars; length measured by [...str].length.
- * Pure function, does not mutate input.
+ * Assembly order (matches the order diagram at the top of src/prompts.ts; top-to-bottom = final output):
+ *   guardText → time/activity + mood (core group, shared 60% budget) → today's state → upcoming schedule → instruction.
+ * The guard is always first and kept whole; the core group truncates from the tail (mood yields first); data
+ * sections truncate from the tail when out of space; the instruction is always last and dropped whole when out of space.
+ * Output is always ≤ maxChars; length measured by [...str].length. Pure function, does not mutate input.
  */
 import { clamp } from './utils.js';
 import {
   sanitizeScheduleItems, timeInZone, currentActivity, upcoming, formatItem,
 } from './schedule.js';
-import { advanceEmotions, topEmotions } from './emotions.js';
+import { advanceEmotions, applyEmotionGrowth, topEmotions } from './emotions.js';
 import { advanceSleepiness } from './energy.js';
 import { activeEvents } from './events.js';
 import { resolveAgentState } from './state.js';
-import { voiceProbability, voiceInstruction } from './voice.js';
-import { SLEEPINESS_INSTRUCTIONS, BEHAVIOR_INSTRUCTION, DATA_GUARD } from './prompts.js';
+import { voiceProbability } from './voice.js';
+import { SLEEPINESS_INSTRUCTIONS, BEHAVIOR_INSTRUCTION, DATA_GUARD, voiceHint } from './prompts.js';
 import type { AgentState } from './types.js';
 import type { ResolvedConfig } from './config.js';
 
@@ -34,15 +36,13 @@ function truncateTo(text: string, space: number): string | null {
   return [...text].slice(0, space - 1).join('') + '…';
 }
 
-/** Sleepiness 10-level soft guidance (UNIFIED-SLEEPINESS §3, one level per 10 points). */
+/** Sleepiness 10-level soft guidance, one level per 10 points. */
 export function sleepinessInstruction(s: unknown): string {
   const v = Number.isFinite(s as number) ? clamp(Number(s), 0, 100) : 25;
   const idx = v >= 90 ? 0 : v >= 80 ? 1 : v >= 70 ? 2 : v >= 60 ? 3 : v >= 50 ? 4
     : v >= 40 ? 5 : v >= 30 ? 6 : v >= 20 ? 7 : v >= 10 ? 8 : 9;
   return SLEEPINESS_INSTRUCTIONS[idx];
 }
-
-export { DATA_GUARD };
 
 interface InjectionParts {
   timeLabel?: string;
@@ -55,15 +55,40 @@ interface InjectionParts {
   maxChars?: number;
 }
 
+/** Role of a section in the final output, deciding its budget-allocation strategy. */
+type SectionRole = 'guard' | 'core' | 'data' | 'instruction';
+
+interface SectionSpec {
+  key: keyof InjectionParts;
+  role: SectionRole;
+  /** When out of space: true=truncate from the tail; false=drop the whole block. */
+  truncate: boolean;
+}
+
+/**
+ * Order and budget strategy of the injection block (array order = final output order). The guard is always
+ * first and kept whole; the core group (time/activity/mood) shares 60% of the content budget and truncates
+ * from the tail; data sections truncate from the tail when out of space; the instruction is always last and
+ * dropped whole when out of space. To add a data block, append one row here — buildInjection assembles in order.
+ */
+const SECTION_ORDER: readonly SectionSpec[] = [
+  { key: 'guardText',       role: 'guard',       truncate: false },
+  { key: 'timeLabel',       role: 'core',        truncate: true  },
+  { key: 'activityText',    role: 'core',        truncate: true  },
+  { key: 'stateText',       role: 'core',        truncate: true  },
+  { key: 'effectsText',     role: 'data',        truncate: true  },
+  { key: 'scheduleText',    role: 'data',        truncate: true  },
+  { key: 'instructionText', role: 'instruction', truncate: false },
+] as const;
+
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 /**
  * Assemble the injection block. The optional data-boundary guard (guardText) is emitted FIRST and in
  * full — its length is reserved out of the budget before anything else, so it can never be pushed out
- * or truncated by schedule/event data. Remaining budget (≤ maxChars − guard) is then allocated to
- * timeLabel+activityText → stateText → effectsText → scheduleText → instructionText; core sections
- * (time/activity + mood) ≤ 60% of the content budget; effectsText/scheduleText truncated from the
- * tail; instructionText is always last and dropped entirely if space is insufficient.
+ * or truncated by schedule/event data. Remaining budget (≤ maxChars − guard) is then allocated by
+ * SECTION_ORDER: core (time+activity+mood) ≤ 60% of the content budget; data sections truncated from
+ * the tail; instruction always last and dropped entirely if space is insufficient.
  */
 export function buildInjection(parts: InjectionParts): string {
   const p = parts ?? {};
@@ -71,46 +96,47 @@ export function buildInjection(parts: InjectionParts): string {
     ? clamp(Math.floor(Number(p.maxChars)), 1, 4000)
     : 1200;
 
-  // Reserve the guard first (never truncated by the content budget; truncated only if the whole budget
-  // is smaller than the guard, which cannot happen with the config floor of 200).
+  // 1) Guard is always first and kept whole (budget priority); only truncated if the total budget is smaller
+  //    than the guard (unreachable with the 200-char config lower bound).
   const guard = str(p.guardText);
   const guardOut = clen(guard) > maxChars ? [...guard].slice(0, maxChars).join('') : guard;
   const reserved = guardOut !== '' ? clen(guardOut) + 2 : 0; // +2 for the blank-line separator
   const contentMax = Math.max(0, maxChars - reserved);
 
-  let s1 = str(p.timeLabel) + str(p.activityText);
-  let s2 = str(p.stateText);
+  // 2) Core group: time + activity (merged into a single prefix with one ellipsis) + mood (suffix). Shares 60%
+  //    of the content budget, truncated from the tail.
+  let prefix = str(p.timeLabel) + str(p.activityText);
+  let suffix = str(p.stateText);
   const coreBudget = Math.max(0, Math.floor(contentMax * 0.6) - 2);
-  if (clen(s1) + clen(s2) > coreBudget) {
-    const cut2 = truncateTo(s2, Math.max(0, coreBudget - clen(s1)));
-    if (cut2 === null) {
-      s2 = '';
-      s1 = truncateTo(s1, coreBudget) ?? '';
+  if (clen(prefix) + clen(suffix) > coreBudget) {
+    const cutSuffix = truncateTo(suffix, Math.max(0, coreBudget - clen(prefix)));
+    if (cutSuffix === null) {
+      suffix = '';
+      prefix = truncateTo(prefix, coreBudget) ?? '';
     } else {
-      s2 = cut2;
-      if (clen(s1) + clen(s2) > coreBudget) s1 = truncateTo(s1, coreBudget - clen(s2)) ?? '';
+      suffix = cutSuffix;
+      if (clen(prefix) + clen(suffix) > coreBudget) prefix = truncateTo(prefix, coreBudget - clen(suffix)) ?? '';
     }
   }
 
-  const blocks: string[] = [];
-  for (const s of [s1, s2]) if (s !== '') blocks.push(s);
+  const blocks: string[] = [prefix, suffix].filter((s) => s !== '');
   const used = (): number => blocks.reduce((acc, s, i) => acc + clen(s) + (i > 0 ? 2 : 0), 0);
   const space = (): number => contentMax - used() - (blocks.length > 0 ? 2 : 0);
 
-  const s3 = str(p.effectsText);
-  const s4 = str(p.scheduleText);
-  const s6 = str(p.instructionText);
-
-  for (const s of [s3, s4]) {
+  // 3) data + instruction sections are assembled in SECTION_ORDER: data truncates from the tail when out of
+  //    space, instruction is dropped whole when out of space.
+  for (const spec of SECTION_ORDER) {
+    if (spec.role !== 'data' && spec.role !== 'instruction') continue;
+    const s = str(p[spec.key]);
     if (s === '') continue;
     const avail = space();
-    if (avail >= clen(s)) blocks.push(s);
-    else {
+    if (avail >= clen(s)) {
+      blocks.push(s);
+    } else if (spec.truncate) {
       const cut = truncateTo(s, avail);
       if (cut !== null) blocks.push(cut);
     }
   }
-  if (s6 !== '' && space() >= clen(s6)) blocks.push(s6);
 
   const content = blocks.join('\n\n');
   const contentOut = clen(content) <= contentMax ? content : [...content].slice(0, contentMax).join('');
@@ -136,41 +162,38 @@ export function renderInjection(
   const zone = resolved.timezone;
 
   const advanced = advanceEmotions(resolved.emotionCategories, resolved.emotions, state.updatedAt, to);
-  const sleepinessRes = advanceSleepiness(
-    { sleepiness: state.sleepiness, sleepinessAt: state.sleepinessAt },
-    resolved.sleepinessCfg,
-    items,
-    to,
-    zone,
-    resolved.scheduleTypes,
-  );
-  const typeNames = Object.fromEntries(resolved.scheduleTypes.map((d) => [d.id, d.name]));
+  const dtHours = to > state.updatedAt ? (to - state.updatedAt) / 3600e3 : 0;
+  const grown = applyEmotionGrowth(advanced.values, state.emotionGrowth, dtHours);
+  const sleepinessRes = advanceSleepiness(state, to);
 
   const t = timeInZone(roundTime(to, resolved.refreshMinutes), zone);
-  const timeLabel = `现在是 ${t.weekdayName} ${t.hhmm}（${zone}）。`;
+  const timeLabel = `It is ${t.weekdayName} ${t.hhmm} (${zone}).`;
 
   const ca = currentActivity(items, to, zone);
   const activityText = ca.kind === 'item'
-    ? `你正在进行：${formatItem(ca.item, typeNames)}`
-    : '你现在是自由活动时间。';
+    ? `You are doing: ${formatItem(ca.item)}`
+    : 'You are in free time now.';
 
   const catNames: Record<string, string> = Object.fromEntries(
     resolved.emotionCategories.map((c) => [c.id, c.name]),
   );
-  const top = topEmotions(advanced.values, 3, catNames);
-  const stateText = `心情：${top.map((e) => `${e.name} ${e.percent}%`).join(' · ')}。`;
+  // Show only the top 3 non-calm emotions — never a calm percentage. Zero-percent emotions are dropped.
+  const top = topEmotions(grown, 3, catNames, ['calm']).filter((e) => e.percent > 0);
+  const stateText = top.length > 0
+    ? `Mood: ${top.map((e) => `${e.name} ${e.percent}%`).join(' · ')}.`
+    : 'Mood: calm.';
 
   const effects = activeEvents(state, to);
-  const effectsText = effects.length > 0 ? `今日状态（数据）：${effects.map((e) => e.text).join('；')}` : '';
+  const effectsText = effects.length > 0 ? `Today's state (data): ${effects.map((e) => e.text).join('; ')}` : '';
 
-  const upToday = upcoming(items, to, zone, 5).filter((u) => u.label === '今天');
+  const upToday = upcoming(items, to, zone, 5).filter((u) => u.label === 'Today');
   const scheduleText = upToday.length > 0
-    ? `接下来的安排（数据）：${upToday.map((u) => formatItem(u.item, typeNames)).join('；')}`
-    : '今天接下来的时间没有安排，可以自由活动。';
+    ? `Up next (data): ${upToday.map((u) => formatItem(u.item)).join('; ')}`
+    : 'No more plans for the rest of today; you are free.';
 
-  // When voiceOutput is on, append voice-probability guidance (percentage only, no emotion).
+  // When voiceOutput is on, append the voice tendency score as a hint (a deterministic score, not a sampled probability or command).
   const voiceText = resolved.voiceOutput
-    ? ` ${voiceInstruction(voiceProbability(advanced.values, sleepinessRes.sleepiness))}`
+    ? ` ${voiceHint(voiceProbability(grown, sleepinessRes.sleepiness))}`
     : '';
 
   const instructionText = `${sleepinessInstruction(sleepinessRes.sleepiness)}${BEHAVIOR_INSTRUCTION}${voiceText}`;

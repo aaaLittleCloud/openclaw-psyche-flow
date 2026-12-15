@@ -3,25 +3,24 @@ import assert from 'node:assert/strict';
 import {
   sanitizeScheduleItems, validateEntry, applySchedule, timeInZone,
   currentActivity, upcoming, formatItem, formatScheduleText,
-  todayItems,
 } from '../src/schedule.ts';
 
 const TZ = 'Asia/Shanghai';
-// 2026-12-01 是周二；Asia/Shanghai = UTC+8（无夏令时）。
+// 2026-12-01 is Tuesday; Asia/Shanghai = UTC+8 (no DST).
 const TUE_1803 = Date.UTC(2026, 11, 1, 10, 3, 28);
 const at = (d, hh, mm = 0) => Date.UTC(2026, 11, d, hh - 8, mm);
 
-const sleepItem = () => ({ id: 's1', title: '睡觉', weekday: 2, start: '23:30', end: '07:30', type: 'sleep', note: '' });
-const dinnerItem = () => ({ id: 'd1', title: '晚饭', weekday: 2, start: '18:30', end: '19:00', type: 'normal', note: '' });
+const sleepItem = () => ({ id: 's1', title: 'Sleep', weekday: 2, start: '23:30', end: '07:30', type: 'sleep', note: '' });
+const dinnerItem = () => ({ id: 'd1', title: 'Dinner', weekday: 2, start: '18:30', end: '19:00', type: 'normal', note: '' });
 
-test('validateEntry：weekday/date 双空或双有均非法', () => {
+test('validateEntry: weekday/date both empty or both set are invalid', () => {
   assert.equal(validateEntry({ title: 'x', start: '09:00', end: '10:00' }).ok, false);
   const both = validateEntry({ title: 'x', weekday: 2, date: '2026-12-01', start: '09:00', end: '10:00' });
   assert.equal(both.ok, false);
-  assert.match(both.error, /二选一/);
+  assert.match(both.error, /mutually exclusive/);
 });
 
-test('validateEntry：weekday/date/start/end 格式错误全拒', () => {
+test('validateEntry: weekday/date/start/end format errors all rejected', () => {
   assert.equal(validateEntry({ title: 'x', weekday: 0, start: '09:00', end: '10:00' }).ok, false);
   assert.equal(validateEntry({ title: 'x', weekday: 8, start: '09:00', end: '10:00' }).ok, false);
   assert.equal(validateEntry({ title: 'x', weekday: 1.5, start: '09:00', end: '10:00' }).ok, false);
@@ -31,24 +30,24 @@ test('validateEntry：weekday/date/start/end 格式错误全拒', () => {
   assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '9:00' }).ok, false);
 });
 
-test('validateEntry：start≥end 非睡眠非法、睡眠跨天合法、start=end 恒非法', () => {
-  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '22:00', end: '21:00' }).ok, false);
-  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '22:00', end: '21:00', type: 'rest' }).ok, false);
-  const cross = validateEntry({ title: '睡觉', weekday: 2, start: '23:30', end: '07:30', type: 'sleep' });
+test('validateEntry: cross-midnight (start>end) valid for any entry, start=end always invalid', () => {
+  // start>end is now universally interpreted as "crosses midnight", no type needed.
+  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '22:00', end: '21:00' }).ok, true);
+  const cross = validateEntry({ title: 'Sleep', weekday: 2, start: '23:30', end: '07:30' });
   assert.equal(cross.ok, true);
-  assert.equal(cross.entry.type, 'sleep');
-  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '09:00', type: 'sleep' }).ok, false);
+  assert.equal(cross.entry.start, '23:30');
+  assert.equal(cross.entry.end, '07:30');
+  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '09:00' }).ok, false);
 });
 
-test('validateEntry：标题/备注/类型/partial 语义', () => {
+test('validateEntry: title/note/partial semantics (no schedule type)', () => {
   assert.equal(validateEntry({ title: 'y'.repeat(101), weekday: 2, start: '09:00', end: '10:00' }).ok, false);
   assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '10:00', note: 'n'.repeat(201) }).ok, false);
-  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '10:00', type: 'bad' }).ok, false);
-  const v = validateEntry({ title: '  晚饭 ', weekday: 2, start: '18:30', end: '19:00', type: 'normal' });
+  const v = validateEntry({ title: '  Dinner ', weekday: 2, start: '18:30', end: '19:00' });
   assert.equal(v.ok, true);
-  assert.equal(v.entry.type, 'normal');
   assert.equal(v.entry.note, '');
-  assert.equal(v.entry.title, '晚饭');
+  assert.equal(v.entry.title, 'Dinner');
+  assert.equal('type' in v.entry, false, 'no type field on a validated entry');
   assert.equal(validateEntry({ title: 'x' }, true).ok, false);
   const p = validateEntry({ id: 'abc' }, true);
   assert.equal(p.ok, true);
@@ -58,16 +57,16 @@ test('validateEntry：标题/备注/类型/partial 语义', () => {
   assert.equal(validateEntry([1]).ok, false);
 });
 
-test('validateEntry：add 缺 type 报错（type 决定困倦速率）', () => {
-  const missing = validateEntry({ title: '晚饭', weekday: 2, start: '18:30', end: '19:00' });
-  assert.equal(missing.ok, false);
-  assert.match(missing.error, /缺少 type/);
-  // update（partial）缺 type 允许：保留原值，由合并后的 full validate 补齐。
-  assert.equal(validateEntry({ id: 'x' }, true).ok, true);
+test('validateEntry: a stale `type` key from old configs is ignored, not required', () => {
+  const withType = validateEntry({ title: 'Dinner', weekday: 2, start: '18:30', end: '19:00', type: 'work' });
+  assert.equal(withType.ok, true);
+  assert.equal('type' in withType.entry, false, 'stale type stripped from the output');
+  const without = validateEntry({ title: 'Dinner', weekday: 2, start: '18:30', end: '19:00' });
+  assert.equal(without.ok, true, 'no type required');
 });
 
-test('sanitizeScheduleItems：非法丢弃、合法保留、≤200 截断', () => {
-  const mixed = [sleepItem(), { title: '坏' }, null, 5, { ...dinnerItem(), id: 'd2' }];
+test('sanitizeScheduleItems: drops invalid, keeps valid, ≤200 truncation', () => {
+  const mixed = [sleepItem(), { title: 'bad' }, null, 5, { ...dinnerItem(), id: 'd2' }];
   const out = sanitizeScheduleItems(mixed);
   assert.equal(out.length, 2);
   assert.equal(out[0].id, 's1');
@@ -76,21 +75,22 @@ test('sanitizeScheduleItems：非法丢弃、合法保留、≤200 截断', () =
   assert.equal(sanitizeScheduleItems(many).length, 200);
 });
 
-test('applySchedule：add 生成 uuid / update 合并 / remove 删除', () => {
-  const r1 = applySchedule([], 'add', [{ title: '晚饭', weekday: 2, start: '18:30', end: '19:00', type: 'normal' }]);
+test('applySchedule: add generates uuid / update merges / remove deletes', () => {
+  const r1 = applySchedule([], 'add', [{ title: 'Dinner', weekday: 2, start: '18:30', end: '19:00', type: 'normal' }]);
   assert.equal(r1.changed, 1);
   assert.deepEqual(r1.errors, []);
   assert.match(r1.items[0].id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-  assert.equal(r1.items[0].type, 'normal');
+  assert.equal('type' in r1.items[0], false);
   const id = r1.items[0].id;
 
-  const r2 = applySchedule(r1.items, 'update', [{ id, title: '夜宵', start: '21:00', end: '21:30' }]);
+  const r2 = applySchedule(r1.items, 'update', [{ id, title: 'Supper', start: '21:00', end: '21:30' }]);
   assert.equal(r2.changed, 1);
-  assert.equal(r2.items[0].title, '夜宵');
+  assert.equal(r2.items[0].title, 'Supper');
   assert.equal(r2.items[0].start, '21:00');
   assert.equal(r2.items[0].end, '21:30');
 
-  const r3 = applySchedule(r2.items, 'update', [{ id, end: '18:00' }]);
+  // start>end is now valid (cross-midnight), so this update lands; an invalid HH:mm is rejected instead.
+  const r3 = applySchedule(r2.items, 'update', [{ id, end: '25:00' }]);
   assert.equal(r3.changed, 0);
   assert.equal(r3.errors.length, 1);
 
@@ -99,28 +99,54 @@ test('applySchedule：add 生成 uuid / update 合并 / remove 删除', () => {
   assert.deepEqual(r4.items, []);
 });
 
-test('applySchedule：逐条处理不中断、错误进 errors、未知操作报错', () => {
+test('applySchedule: processes one by one without abort, errors go to errors, unknown action errors', () => {
   const r = applySchedule([], 'add', [{ title: 'a', weekday: 2, start: '09:00', end: '10:00', type: 'normal' }, { title: '' }, { title: 'b', weekday: 3, start: '09:00', end: '10:00', type: 'normal' }]);
   assert.equal(r.changed, 2);
   assert.equal(r.errors.length, 1);
   assert.equal(r.items.length, 2);
 
-  assert.deepEqual(applySchedule([], 'remove', [{ id: 'nope' }]).errors, ['未找到 id 为「nope」的条目']);
-  assert.deepEqual(applySchedule([], 'update', [{ id: 'nope' }]).errors, ['未找到 id 为「nope」的条目']);
+  assert.deepEqual(applySchedule([], 'remove', [{ id: 'nope' }]).errors, ['No entry found with id "nope"']);
+  assert.deepEqual(applySchedule([], 'update', [{ id: 'nope' }]).errors, ['No entry found with id "nope"']);
   const bad = applySchedule([], 'explode', []);
   assert.equal(bad.changed, 0);
-  assert.deepEqual(bad.errors, ['未知操作：explode']);
+  assert.deepEqual(bad.errors, ['Unknown action: explode']);
 });
 
-test('timeInZone：时区换算、weekday/dateISO/hhmm/周名', () => {
+test('timeInZone: timezone conversion, weekday/dateISO/hhmm/weekday name', () => {
   const t = timeInZone(TUE_1803, TZ);
-  assert.deepEqual(t, { weekday: 2, hours: 18, minutes: 3, hhmm: '18:03', dateISO: '2026-12-01', weekdayName: '周二' });
+  assert.deepEqual(t, { weekday: 2, hours: 18, minutes: 3, hhmm: '18:03', dateISO: '2026-12-01', weekdayName: 'Tuesday' });
   const t2 = timeInZone(TUE_1803, 'Bad/Zone');
   assert.equal(typeof t2.dateISO, 'string');
   assert.match(t2.hhmm, /^\d{2}:\d{2}$/);
 });
 
-test('currentActivity：start 含 end 不含、跨天睡眠次日 end 前也算', () => {
+test('timeInZone: cached formatters stay correct across interleaved timezones and invalid zones', () => {
+  // Same instant rendered in two valid zones back-to-back must not contaminate each other's cache entry.
+  const sh = timeInZone(TUE_1803, 'Asia/Shanghai');
+  const ny = timeInZone(TUE_1803, 'America/New_York');
+  assert.deepEqual(sh, { weekday: 2, hours: 18, minutes: 3, hhmm: '18:03', dateISO: '2026-12-01', weekdayName: 'Tuesday' });
+  assert.equal(ny.dateISO, '2026-12-01');
+  assert.notEqual(ny.hhmm, sh.hhmm); // different wall-clock hour in a different zone
+
+  // Repeated calls must be stable (cached formatter reused, not mutated).
+  assert.deepEqual(timeInZone(TUE_1803, 'Asia/Shanghai'), sh);
+  assert.deepEqual(timeInZone(TUE_1803, 'America/New_York'), ny);
+
+  // Invalid zone falls back to the system timezone: cached repeatedly, still a well-formed result.
+  const bad1 = timeInZone(TUE_1803, 'Bad/Zone');
+  const bad2 = timeInZone(TUE_1803, 'Bad/Zone');
+  assert.deepEqual(bad1, bad2);
+  assert.match(bad1.hhmm, /^\d{2}:\d{2}$/);
+  assert.match(bad1.dateISO, /^\d{4}-\d{2}-\d{2}$/);
+
+  // Non-string / empty timezone inputs take the same fallback path as before.
+  for (const z of ['', '   ', 123, null, undefined]) {
+    const r = timeInZone(TUE_1803, z);
+    assert.match(r.hhmm, /^\d{2}:\d{2}$/);
+  }
+});
+
+test('currentActivity: start inclusive end exclusive, cross-midnight sleep counts before its end the next day', () => {
   assert.equal(currentActivity([sleepItem()], at(1, 23, 29), TZ).kind, 'free');
   assert.equal(currentActivity([sleepItem()], at(1, 23, 30), TZ).kind, 'item');
   assert.equal(currentActivity([sleepItem()], at(2, 0, 30), TZ).kind, 'item');
@@ -131,75 +157,75 @@ test('currentActivity：start 含 end 不含、跨天睡眠次日 end 前也算'
   assert.equal(currentActivity([dinnerItem()], at(1, 19, 0), TZ).kind, 'free');
 });
 
-test('currentActivity：date 条目仅当天；同刻多个取 start 最早', () => {
-  const dateItem = { id: 'd', title: '约会', date: '2026-12-02', start: '10:00', end: '11:00', type: 'normal', note: '' };
+test('currentActivity: date entry only on its day; same time multiple takes earliest start', () => {
+  const dateItem = { id: 'd', title: 'Date', date: '2026-12-02', start: '10:00', end: '11:00', type: 'normal', note: '' };
   assert.equal(currentActivity([dateItem], at(2, 10, 30), TZ).kind, 'item');
   assert.equal(currentActivity([dateItem], at(3, 10, 30), TZ).kind, 'free');
-  const early = { id: 'e', title: '早会', weekday: 2, start: '09:30', end: '10:30', type: 'normal', note: '' };
-  const late = { id: 'l', title: '晚些', weekday: 2, start: '10:00', end: '11:00', type: 'normal', note: '' };
+  const early = { id: 'e', title: 'Morning meeting', weekday: 2, start: '09:30', end: '10:30', type: 'normal', note: '' };
+  const late = { id: 'l', title: 'Later', weekday: 2, start: '10:00', end: '11:00', type: 'normal', note: '' };
   const ca = currentActivity([late, early], at(1, 10, 15), TZ);
   assert.equal(ca.kind, 'item');
   assert.equal(ca.item.id, 'e');
 });
 
-test('upcoming：今天剩余+未来按时间排序、标签正确、count 限制', () => {
+test("upcoming: today's remainder + future sorted by time, correct labels, count limit", () => {
   const items = [
-    { id: 'mtg', title: '晨会', weekday: 3, start: '09:00', end: '10:00', type: 'normal', note: '' },
+    { id: 'mtg', title: 'Morning meeting', weekday: 3, start: '09:00', end: '10:00', type: 'normal', note: '' },
     dinnerItem(),
     sleepItem(),
-    { id: 'gym', title: '健身', weekday: 5, start: '20:00', end: '21:00', type: 'normal', note: '' },
-    { id: 'trip', title: '旅行', date: '2026-12-15', start: '08:00', end: '12:00', type: 'normal', note: '' },
-    { id: 'old', title: '已结束', weekday: 2, start: '08:00', end: '09:00', type: 'normal', note: '' },
+    { id: 'gym', title: 'Workout', weekday: 5, start: '20:00', end: '21:00', type: 'normal', note: '' },
+    { id: 'trip', title: 'Trip', date: '2026-12-15', start: '08:00', end: '12:00', type: 'normal', note: '' },
+    { id: 'old', title: 'Finished', weekday: 2, start: '08:00', end: '09:00', type: 'normal', note: '' },
   ];
   const up = upcoming(items, TUE_1803, TZ, 5);
   assert.deepEqual(up.map((u) => [u.label, u.item.id]), [
-    ['今天', 'd1'], ['今天', 's1'], ['明天', 'mtg'], ['周五', 'gym'], ['周二', 'old'],
+    ['Today', 'd1'], ['Today', 's1'], ['Tomorrow', 'mtg'], ['Friday', 'gym'], ['Tuesday', 'old'],
   ]);
   assert.equal(upcoming(items, TUE_1803, TZ, 2).length, 2);
   const upAll = upcoming(items, TUE_1803, TZ, 10);
   assert.deepEqual(upAll.map((u) => [u.label, u.item.id]), [
-    ['今天', 'd1'], ['今天', 's1'], ['明天', 'mtg'], ['周五', 'gym'], ['周二', 'old'], ['2026-12-15', 'trip'],
+    ['Today', 'd1'], ['Today', 's1'], ['Tomorrow', 'mtg'], ['Friday', 'gym'], ['Tuesday', 'old'], ['2026-12-15', 'trip'],
   ]);
 });
 
-test('upcoming：跨天睡眠次日凌晨以「今天」列出进行中项', () => {
+test('upcoming: cross-midnight sleep listed as "Today" in the early morning of the next day', () => {
   const up = upcoming([sleepItem()], at(2, 0, 30), TZ, 5);
-  assert.deepEqual(up.map((u) => [u.label, u.item.id]), [['今天', 's1'], ['周二', 's1']]);
+  assert.deepEqual(up.map((u) => [u.label, u.item.id]), [['Today', 's1'], ['Tuesday', 's1']]);
 });
 
-test('formatItem：跨天睡眠/不跨天/备注/休息', () => {
-  assert.equal(formatItem({ title: '睡觉', start: '23:30', end: '07:30', type: 'sleep', note: '' }), '「睡觉」23:30–07:30（睡眠）');
-  assert.equal(formatItem({ title: '晚饭', start: '18:30', end: '19:00', type: 'normal', note: '' }), '「晚饭」18:30–19:00');
-  assert.equal(formatItem({ title: '晚饭', start: '18:30', end: '19:00', type: 'normal', note: '和妈妈' }), '「晚饭」18:30–19:00：和妈妈');
-  assert.equal(formatItem({ title: '午休', start: '13:00', end: '14:00', type: 'rest', note: '' }), '「午休」13:00–14:00（休息）');
+test('formatItem: title/time/note only; type is data, no display label', () => {
+  assert.equal(formatItem({ title: 'Sleep', start: '23:30', end: '07:30', type: 'sleep', note: '' }), '"Sleep" 23:30-07:30');
+  assert.equal(formatItem({ title: 'Dinner', start: '18:30', end: '19:00', type: 'normal', note: '' }), '"Dinner" 18:30-19:00');
+  assert.equal(formatItem({ title: 'Dinner', start: '18:30', end: '19:00', type: 'normal', note: 'with mom' }), '"Dinner" 18:30-19:00: with mom');
+  assert.equal(formatItem({ title: 'Nap', start: '13:00', end: '14:00', type: 'rest', note: '' }), '"Nap" 13:00-14:00');
 });
 
-test('formatScheduleText：today 分组 + 进行中高亮', () => {
+test('formatScheduleText: today grouping + in-progress highlight', () => {
   const out = formatScheduleText([dinnerItem(), sleepItem()], 'today', TUE_1803, TZ);
-  assert.equal(out, '【今天】\n- 「晚饭」18:30–19:00\n- 「睡觉」23:30–07:30（睡眠）');
+  assert.equal(out, '[Today]\n- "Dinner" 18:30-19:00\n- "Sleep" 23:30-07:30');
   const out2 = formatScheduleText([sleepItem()], 'today', at(2, 0, 30), TZ);
-  assert.equal(out2, '【今天】\n- 正在进行：「睡觉」23:30–07:30（睡眠）');
+  assert.equal(out2, '[Today]\n- In progress: "Sleep" 23:30-07:30');
 });
 
-test('formatScheduleText：week 按天分组、空返回「暂无日程安排。」、all 分组', () => {
+test('formatScheduleText: week groups by day, empty returns "No schedule entries.", all groups', () => {
   const items = [
     dinnerItem(), sleepItem(),
-    { id: 'mtg', title: '晨会', weekday: 3, start: '09:00', end: '10:00', type: 'normal', note: '' },
-    { id: 'gym', title: '健身', weekday: 5, start: '20:00', end: '21:00', type: 'normal', note: '' },
-    { id: 'trip', title: '旅行', date: '2026-12-15', start: '08:00', end: '12:00', type: 'normal', note: '' },
+    { id: 'mtg', title: 'Morning meeting', weekday: 3, start: '09:00', end: '10:00', type: 'normal', note: '' },
+    { id: 'gym', title: 'Workout', weekday: 5, start: '20:00', end: '21:00', type: 'normal', note: '' },
+    { id: 'trip', title: 'Trip', date: '2026-12-15', start: '08:00', end: '12:00', type: 'normal', note: '' },
   ];
   const week = formatScheduleText(items, 'week', TUE_1803, TZ);
-  assert.match(week, /【今天】/);
-  assert.match(week, /【明天】\n- 「晨会」09:00–10:00/);
-  assert.match(week, /【周五】\n- 「健身」20:00–21:00/);
-  assert.equal(week.includes('旅行'), false);
-  assert.equal(formatScheduleText([], 'week', TUE_1803, TZ), '暂无日程安排。');
+  assert.match(week, /\[Today\]/);
+  assert.match(week, /\[Tomorrow\]\n- "Morning meeting" 09:00-10:00/);
+  assert.match(week, /\[Friday\]\n- "Workout" 20:00-21:00/);
+  assert.equal(week.includes('Trip'), false);
+  assert.equal(formatScheduleText([], 'week', TUE_1803, TZ), 'No schedule entries.');
   const all = formatScheduleText(items, 'all', TUE_1803, TZ);
-  assert.match(all, /【2026-12-15】\n- 「旅行」08:00–12:00/);
-  assert.match(all, /【周二（每周）】/);
-  assert.match(all, /【周五（每周）】/);
+  assert.match(all, /\[2026-12-15\]\n- "Trip" 08:00-12:00/);
+  assert.match(all, /\[Tuesday \(weekly\)\]/);
+  assert.match(all, /\[Friday \(weekly\)\]/);
   const tomorrow = formatScheduleText(items, 'tomorrow', TUE_1803, TZ);
-  assert.equal(tomorrow, '【明天】\n- 「晨会」09:00–10:00');
+  assert.equal(tomorrow, '[Tomorrow]\n- "Morning meeting" 09:00-10:00');
 });
 
 const localNoon = new Date(2026, 11, 15, 12, 0, 0).getTime();
@@ -209,19 +235,19 @@ const localDateStr = (plusDays) => {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
 };
 
-test('validateEntry：date 范围——昨天拒绝、今天与今天+365 通过、今天+366 拒绝', () => {
+test('validateEntry: date range — yesterday rejected, today and today+365 pass, today+366 rejected', () => {
   const entry = (date) => ({ title: 'x', date, start: '09:00', end: '10:00', type: 'normal' });
   const yesterday = validateEntry(entry(localDateStr(-1)), false, { now: localNoon });
   assert.equal(yesterday.ok, false);
-  assert.match(yesterday.error, /日期必须在今天到未来一年内/);
+  assert.match(yesterday.error, /Date must be within today to one year ahead/);
   assert.equal(validateEntry(entry(localDateStr(0)), false, { now: localNoon }).ok, true);
   assert.equal(validateEntry(entry(localDateStr(365)), false, { now: localNoon }).ok, true);
   const beyond = validateEntry(entry(localDateStr(366)), false, { now: localNoon });
   assert.equal(beyond.ok, false);
-  assert.match(beyond.error, /日期必须在今天到未来一年内/);
+  assert.match(beyond.error, /Date must be within today to one year ahead/);
 });
 
-test('validateEntry：opts.now 缺省向后兼容、weekday 不受范围限制、partial 语义不变', () => {
+test('validateEntry: opts.now omitted is backward compatible, weekday not range-limited, partial semantics unchanged', () => {
   assert.equal(validateEntry({ title: 'x', date: '1999-01-01', start: '09:00', end: '10:00', type: 'normal' }).ok, true);
   assert.equal(validateEntry({ title: 'x', weekday: 3, start: '09:00', end: '10:00', type: 'normal' }, false, { now: localNoon }).ok, true);
   assert.equal(validateEntry({ id: 'a', date: '1999-01-01' }, true, { now: localNoon }).ok, false);
@@ -230,66 +256,29 @@ test('validateEntry：opts.now 缺省向后兼容、weekday 不受范围限制�
   assert.equal(validateEntry({ title: 'x', date: localDateStr(0), start: '09:00', end: '10:00', type: 'normal' }, false, { now: NaN }).ok, true);
 });
 
-test('todayItems：date 仅当天、weekday 按星期、不混入其他 weekday、按 start 排序', () => {
-  const items = [
-    { id: 'dinner', title: '晚饭', weekday: 2, start: '18:30', end: '19:00', type: 'normal', note: '' },
-    { id: 'meet', title: '晨会', weekday: 3, start: '09:00', end: '10:00', type: 'normal', note: '' },
-    { id: 'checkup', title: '体检', date: '2026-12-01', start: '10:00', end: '11:00', type: 'normal', note: '' },
-    { id: 'trip', title: '旅行', date: '2026-12-02', start: '08:00', end: '12:00', type: 'normal', note: '' },
-    { id: 'past', title: '旧事', date: '2026-11-30', start: '09:00', end: '10:00', type: 'normal', note: '' },
-  ];
-  const out = todayItems(items, TUE_1803, TZ);
-  assert.equal(out.dateISO, '2026-12-01');
-  assert.equal(out.weekdayName, '周二');
-  assert.deepEqual(out.items, [
-    { id: 'checkup', title: '体检', date: '2026-12-01', start: '10:00', end: '11:00', type: 'normal', note: '', active: false },
-    { id: 'dinner', title: '晚饭', weekday: 2, start: '18:30', end: '19:00', type: 'normal', note: '', active: false },
+test('legacy `type` keys from old configs are ignored by sanitizeScheduleItems', () => {
+  // Old persisted entries carried a type; they must still load, with the stale key stripped.
+  const out = sanitizeScheduleItems([
+    { id: 'a', title: 'A', weekday: 2, start: '09:00', end: '10:00', type: 'work', note: '' },
+    { id: 'b', title: 'B', weekday: 3, start: '22:00', end: '06:00', type: 'sleeping', note: '' },
   ]);
-  const snapshot = JSON.parse(JSON.stringify(items));
-  todayItems(items, TUE_1803, TZ);
-  assert.deepEqual(items, snapshot);
+  assert.equal(out.length, 2);
+  assert.equal('type' in out[0], false);
+  assert.equal('type' in out[1], false);
+  assert.equal(out[1].start, '22:00');
+  assert.equal(out[1].end, '06:00', 'stale type does not block cross-midnight entries');
 });
 
-test('todayItems：active 标记——普通进行中 true、未开始/已结束 false、跨天睡眠次日结束前 true', () => {
-  const during = todayItems([
-    dinnerItem(),
-    { id: 'am', title: '早会', weekday: 2, start: '08:00', end: '09:00', type: 'normal', note: '' },
-  ], at(1, 18, 45), TZ);
-  assert.deepEqual(during.items.map((i) => [i.id, i.active]), [['am', false], ['d1', true]]);
-  const eve = todayItems([sleepItem()], TUE_1803, TZ);
-  assert.deepEqual(eve.items.map((i) => [i.id, i.active]), [['s1', false]]);
-  const night = todayItems([sleepItem()], at(2, 0, 30), TZ);
-  assert.equal(night.dateISO, '2026-12-02');
-  assert.equal(night.weekdayName, '周三');
-  assert.deepEqual(night.items.map((i) => [i.id, i.active]), [['s1', true]]);
-  const morning = todayItems([sleepItem()], at(2, 8, 0), TZ);
-  assert.deepEqual(morning.items, []);
-});
-
-test('validateEntry：type 七类枚举（SCHEDULE-TYPES）', () => {
-  for (const type of ['sleep', 'rest', 'work', 'sport', 'social', 'leisure', 'normal']) {
-    const v = validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '10:00', type });
-    assert.equal(v.ok, true);
-    assert.equal(v.entry.type, type);
+test('formatItem: no type label for any schedule type', () => {
+  for (const type of ['normal', 'sleep', 'rest', 'work', 'sport', 'social', 'leisure']) {
+    assert.equal(formatItem({ title: 'X', start: '09:00', end: '10:00', type, note: '' }), '"X" 09:00-10:00');
   }
-  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '10:00', type: 'sleeping' }).ok, false);
 });
 
-test('formatItem：type 标签内置中文映射与 typeNames 覆盖', () => {
-  assert.equal(formatItem({ title: '开会', start: '09:00', end: '10:00', type: 'work', note: '' }), '「开会」09:00–10:00（工作）');
-  assert.equal(formatItem({ title: '健身', start: '20:00', end: '21:00', type: 'sport', note: '' }), '「健身」20:00–21:00（运动）');
-  assert.equal(formatItem({ title: '聚会', start: '19:00', end: '21:00', type: 'social', note: '' }), '「聚会」19:00–21:00（社交）');
-  assert.equal(formatItem({ title: '追剧', start: '21:00', end: '22:00', type: 'leisure', note: '' }), '「追剧」21:00–22:00（娱乐）');
-  assert.equal(formatItem({ title: '开会', start: '09:00', end: '10:00', type: 'work', note: '' }, { work: '搬砖' }), '「开会」09:00–10:00（搬砖）');
-  assert.equal(formatItem({ title: '杂事', start: '09:00', end: '10:00', type: 'normal', note: '' }), '「杂事」09:00–10:00');
-  assert.equal(formatItem({ title: '睡觉', start: '23:30', end: '07:30', type: 'sleep', note: '' }), '「睡觉」23:30–07:30（睡眠）');
-  assert.equal(formatItem({ title: '午休', start: '13:00', end: '14:00', type: 'rest', note: '' }), '「午休」13:00–14:00（休息）');
-});
-
-test('formatScheduleText：typeNames 透传到条目标签', () => {
+test('formatScheduleText: entries carry no type label', () => {
   const out = formatScheduleText(
-    [{ id: 'w1', title: '开会', weekday: 2, start: '18:30', end: '19:00', type: 'work', note: '' }],
-    'today', TUE_1803, TZ, { work: '搬砖' },
+    [{ id: 'w1', title: 'Meeting', weekday: 2, start: '18:30', end: '19:00', type: 'work', note: '' }],
+    'today', TUE_1803, TZ,
   );
-  assert.equal(out, '【今天】\n- 「开会」18:30–19:00（搬砖）');
+  assert.equal(out, '[Today]\n- "Meeting" 18:30-19:00');
 });

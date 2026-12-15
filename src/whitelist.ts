@@ -10,30 +10,29 @@ import type { ResolvedConfig } from './config.js';
 export interface AgentContextLike {
   agentId?: string;
   sessionKey?: string;
-  sessionId?: string;
   inputProvenance?: { kind?: string };
 }
 
 export interface InjectionDecision {
   allowed: boolean;
-  reason: string;
   agentId?: string;
 }
 
-/** Strict agentId resolution: explicit agentId → sessionKey (strip after ':' when agent:xxx); undefined if neither (no default fallback). */
+/**
+ * Strict agentId resolution (fail-closed): explicit agentId → sessionKey; undefined if neither (no
+ * default fallback). Only the host's own `agent:` prefix is trusted — any other prefix (e.g. a
+ * channel-provided key like `discord:main`) is rejected rather than mis-parsed as an agentId. For
+ * `agent:<id>` the whole remainder is the id; for a session-scoped key like `agent:main:thread:42`
+ * the id is the first segment (`main`).
+ */
 function resolveAgentIdStrict(ctx: AgentContextLike): string | undefined {
   if (ctx.agentId && ctx.agentId.trim() !== '') return ctx.agentId.trim();
   const sk = ctx.sessionKey;
-  if (typeof sk === 'string' && sk.includes(':')) {
-    const id = sk.slice(sk.indexOf(':') + 1).trim();
+  if (typeof sk === 'string' && sk.startsWith('agent:')) {
+    const id = sk.slice('agent:'.length).split(':')[0].trim();
     if (id !== '') return id;
   }
   return undefined;
-}
-
-/** agentId resolution: explicit agentId → sessionKey (strip agent:xxx) → default. */
-export function resolveAgentId(ctx: AgentContextLike, config: ResolvedConfig): string | undefined {
-  return resolveAgentIdStrict(ctx) ?? config.defaultAgentId;
 }
 
 /**
@@ -45,14 +44,14 @@ export function resolveAgentId(ctx: AgentContextLike, config: ResolvedConfig): s
 export function authorizeInjection(ctx: AgentContextLike, config: ResolvedConfig): InjectionDecision {
   const provenance = ctx.inputProvenance?.kind;
   if (provenance !== undefined && provenance !== 'external_user') {
-    return { allowed: false, reason: `non-external provenance: ${provenance}` };
+    return { allowed: false };
   }
-  const agentId = resolveAgentId(ctx, config);
-  if (!agentId) return { allowed: false, reason: 'missing agentId' };
+  const agentId = resolveAgentIdStrict(ctx);
+  if (!agentId) return { allowed: false };
   if (!config.allSessions && !config.whitelist.includes(agentId)) {
-    return { allowed: false, reason: `agent ${agentId} not in whitelist` };
+    return { allowed: false };
   }
-  return { allowed: true, reason: 'ok', agentId };
+  return { allowed: true, agentId };
 }
 
 /**
@@ -61,9 +60,9 @@ export function authorizeInjection(ctx: AgentContextLike, config: ResolvedConfig
  */
 export function authorizeTool(ctx: AgentContextLike, config: ResolvedConfig): InjectionDecision {
   const agentId = resolveAgentIdStrict(ctx);
-  if (!agentId) return { allowed: false, reason: 'missing agentId' };
+  if (!agentId) return { allowed: false };
   if (!config.allSessions && !config.whitelist.includes(agentId)) {
-    return { allowed: false, reason: `agent ${agentId} not in whitelist` };
+    return { allowed: false };
   }
-  return { allowed: true, reason: 'ok', agentId };
+  return { allowed: true, agentId };
 }

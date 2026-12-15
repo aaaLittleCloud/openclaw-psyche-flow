@@ -1,16 +1,17 @@
 /**
- * openclaw-psyche-flow — voice output probability (voiceOutput).
+ * openclaw-psyche-flow — voice output (voiceOutput).
  *
- * When voiceOutput is enabled, compute a "send a voice message" percentage from the 8-emotion
- * distribution and sleepiness, injected into the prompt to guide the model.
- * Model (no constant term, no piecewise, linear regression):
+ * When voiceOutput is enabled, compute a deterministic voice-tendency score (0..100) from the
+ * 8-emotion distribution and sleepiness, and inject it as a hint (voiceHint in prompts.ts) — a
+ * tendency score, not a sampled probability and not a command. The plugin cannot force the model to
+ * send voice, but stating the tendency lets the model weigh it itself. Model (no constant term, no
+ * piecewise, linear regression):
  *   score      = Σ wᵢ · emotionᵢ          (all 8 emotions enter the equation as linear terms; calm weight 0.5)
- *   percentage = round(score × mapped)    (mapped = sleepiness 0..100 linearly mapped to 50..100)
- * More sleepiness → higher voice probability, but not zero when awake (multiplier floor 50). Pure, never throws.
+ *   tendency   = round(score × mapped)    (mapped = sleepiness 0..100 linearly mapped to 50..100)
+ * More sleepiness → higher tendency, but not zero when awake (multiplier floor 50). Pure, never throws.
  */
 import { clamp } from './utils.js';
 import { normalizeEmotions, EMOTION_IDS, type EmotionMap, type EmotionId } from './emotions.js';
-import { VOICE_INSTRUCTIONS } from './prompts.js';
 
 /** 8-emotion weights (linear terms; calm weight 0.5 as the base voice tendency). */
 const EMOTION_WEIGHTS: Record<EmotionId, number> = {
@@ -29,8 +30,8 @@ const SLEEPINESS_MAP_MIN = 50;
 const SLEEPINESS_MAP_MAX = 100;
 
 /**
- * Voice probability percentage (integer 0..100):
- * score = Σ wᵢ·emotionᵢ; percentage = round(score × (50 + sleepiness/2)), clamped 0..100.
+ * Voice-tendency score (integer 0..100):
+ * score = Σ wᵢ·emotionᵢ; tendency = round(score × (50 + sleepiness/2)), clamped 0..100.
  * sleepiness 0 → multiplier 50, sleepiness 100 → multiplier 100 (at most doubled).
  */
 export function voiceProbability(emotions: unknown, sleepiness: unknown): number {
@@ -42,14 +43,4 @@ export function voiceProbability(emotions: unknown, sleepiness: unknown): number
   const s = clamp(Number(sleepiness), 0, 100);
   const mapped = SLEEPINESS_MAP_MIN + (s / 100) * (SLEEPINESS_MAP_MAX - SLEEPINESS_MAP_MIN);
   return Math.round(clamp(score * mapped, 0, 100));
-}
-
-/**
- * Voice guidance sentence (looks only at the percentage, not the emotion — the emotion is already
- * injected earlier and the model knows it). Buckets the "send voice" tendency by percentage.
- */
-export function voiceInstruction(percent: unknown): string {
-  const p = Math.round(clamp(Number(percent), 0, 100));
-  const idx = p >= 80 ? 0 : p >= 60 ? 1 : p >= 40 ? 2 : p >= 20 ? 3 : 4;
-  return VOICE_INSTRUCTIONS[idx].replaceAll('{p}', String(p));
 }

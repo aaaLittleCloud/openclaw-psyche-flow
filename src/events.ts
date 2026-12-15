@@ -1,25 +1,19 @@
 /**
- * openclaw-psyche-flow — random events (ported from DSH lib/events.mjs, CRON-EVENTS §1-§4).
+ * openclaw-psyche-flow — random events.
  *
  * Events fire on a cron schedule (field order: minute hour weekday date month, all AND semantics);
- * each matching minute rolls the dice at most once (eventLastMinute is the per-minute gate); the
- * effect applies only on a hit whose cooldown has expired. Effect = emotionDeltas (emotion
- * distribution increments) + sleepinessDelta (sleepiness increment, positive = sleepier);
+ * each matching minute rolls the dice at most once (eventLastMinute is the per-minute gate); a hit
+ * only records its text + duration (the model decides the emotional/sleepiness effect);
  * events sharing a non-empty exclusiveGroup have at most one firing per minute (first hit in the
- * group stops it). All functions return a new state and never mutate the input.
+ * group stops it). An effect lives until min(durationMinutes, the next roll): durationMinutes is
+ * capped at one day (1440), and when a later round actually casts a die, every effect active from
+ * before that round is ended at that instant (the caller's expireEvents then drops it). All
+ * functions return a new state and never mutate the input.
  */
 import crypto from 'node:crypto';
-import { clamp, sanitizeInlineText } from './utils.js';
+import { clamp, num, sanitizeInlineText } from './utils.js';
 import { timeInZone } from './schedule.js';
-import { applyEmotionDeltas, EMOTION_IDS } from './emotions.js';
-import type { RandomEvent, RandomEventsConfigLike, AgentState, ActiveEffect } from './types.js';
-
-/** Numeric field: non-finite falls back to default, otherwise clamped to [min,max]. */
-function num(v: unknown, def: number, min: number, max: number): number {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return def;
-  return clamp(n, min, max);
-}
+import type { RandomEvent, RandomEventsConfigLike, AgentState } from './types.js';
 
 /**
  * probability parsing: an explicit finite number is clamped to 0..1; null/undefined/invalid → default 0.5.
@@ -35,7 +29,14 @@ function probabilityOf(v: unknown): number {
 const FIELD_RANGES: ReadonlyArray<readonly [number, number]> = [[0, 59], [0, 23], [1, 7], [1, 31], [1, 12]];
 
 /** Unified event-field defaults (sanitizeEvents missing-value fallback). */
-export const DEFAULT_EVENT_VALUES = Object.freeze({ cooldownDays: 1, durationMinutes: 60 });
+export const DEFAULT_EVENT_VALUES = Object.freeze({ cooldownDays: 1, durationMinutes: 1440 });
+
+/**
+ * Ids that must never be used: eventLastHit/eventLastMinute are plain objects keyed by event id, and a
+ * reserved key (e.g. "__proto__") would silently break the cooldown and per-minute gates. Rejected by
+ * sanitizeEvents and the event tool.
+ */
+export const RESERVED_EVENT_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
  * Parse a cron string → array of allowed values for the 5 fields (ascending, deduped); returns null
@@ -137,11 +138,30 @@ function normalizedCron(item: unknown): string {
 }
 
 /**
+ * Ensure every event carries a stable id: entries already having a non-empty id are left untouched;
+ * entries missing one get a deterministic id derived from name+cron+text (sha1 prefix). This lets a
+ * hand-written `randomEvents` list in openclaw.json omit `id` (the schema treats it as optional) while
+ * still surviving a reload without its id churning (cooldown/dice records are keyed by id). Returns a
+ * new array; never throws.
+ */
+export function ensureEventIds(raw: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(raw)) return [];
+  return (raw as Array<Record<string, unknown>>).map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (id) return item;
+    // name+cron+text as the seed: same-name/cron events with different text still get distinct ids.
+    const seed = `${String(item.name ?? '')}|${String(item.cron ?? '')}|${String(item.text ?? '')}`;
+    const hash = crypto.createHash('sha1').update(seed).digest('hex').slice(0, 12);
+    return { ...item, id: `ev-${hash}` };
+  });
+}
+
+/**
  * Sanitize an event array (cap 50, drop the tail beyond it): id dedup; cron decides "when to roll"
  * (default '0 9 * * *', invalid or >100 chars fall back to '* * * * *'), probability decides
- * "whether it happens" (0..1, default 0.5); cooldownDays 0..30, durationMinutes 1..1440;
- * emotionDeltas keeps only the 8 EMOTION_IDS keys, each clamped −0.5..0.5; invalid/absent
- * exclusiveGroup → ''.
+ * "whether it happens" (0..1, default 0.5); cooldownDays 0..30, durationMinutes 1..1440 (default 1440, one day);
+ * invalid/absent exclusiveGroup → ''.
  * Lenient handling (for disk load / migration):
  * ① members of the same non-empty group whose cron differs from the group head are dropped (order preserved);
  * ② a group probability sum >1 (tolerance 1e-9) is rescaled proportionally to 1.
@@ -155,16 +175,8 @@ export function sanitizeEvents(raw: unknown): RandomEvent[] {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     if (out.length >= 50) break; // event cap 50
     const id = typeof item.id === 'string' ? item.id.trim() : '';
-    if (!id || seen.has(id)) continue;
+    if (!id || seen.has(id) || RESERVED_EVENT_IDS.has(id)) continue;
     seen.add(id);
-    const emotionDeltas: Record<string, number> = {};
-    if (item.emotionDeltas && typeof item.emotionDeltas === 'object' && !Array.isArray(item.emotionDeltas)) {
-      for (const [k, v] of Object.entries(item.emotionDeltas as Record<string, unknown>)) {
-        if (!EMOTION_IDS.includes(k as (typeof EMOTION_IDS)[number])) continue; // keep only the 8 emotion keys
-        const n = Number(v);
-        if (Number.isFinite(n)) emotionDeltas[k] = clamp(n, -0.5, 0.5);
-      }
-    }
     // probability: explicit 0..1, null/absent/invalid 0.5
     const probability = probabilityOf(item.probability);
     const group = typeof item.exclusiveGroup === 'string' ? item.exclusiveGroup.trim() : '';
@@ -179,8 +191,6 @@ export function sanitizeEvents(raw: unknown): RandomEvent[] {
       probability,
       cooldownDays: num(item.cooldownDays, DEFAULT_EVENT_VALUES.cooldownDays, 0, 30),
       durationMinutes: num(item.durationMinutes, DEFAULT_EVENT_VALUES.durationMinutes, 1, 1440),
-      sleepinessDelta: num(item.sleepinessDelta, 0, -50, 50),
-      emotionDeltas,
       exclusiveGroup: group === '' ? '' : [...group].slice(0, 50).join(''),
     });
   }
@@ -233,23 +243,21 @@ export function validateEventGroups(events: unknown): EventGroupsValidation {
     const cron = normalizedCron(item);
     if (!groupCrons.has(group)) groupCrons.set(group, cron);
     else if (groupCrons.get(group) !== cron) {
-      return { ok: false, error: `互斥组「${group}」内事件的定时不一致（cron 必须相同）` };
+      return { ok: false, error: `Exclusive group "${group}" has inconsistent scheduling (cron must match)` };
     }
     const prob = probabilityOf(item.probability);
     groupSums.set(group, (groupSums.get(group) ?? 0) + prob);
   }
   for (const [group, sum] of groupSums) {
     if (sum > 1 + 1e-9) {
-      return { ok: false, error: `互斥组「${group}」的概率总和 ${Math.round(sum * 100) / 100} 超过 1` };
+      return { ok: false, error: `Exclusive group "${group}" probability sum ${Math.round(sum * 100) / 100} exceeds 1` };
     }
   }
   return null;
 }
 
-/** Apply one event's effect to the state (sleepiness/emotions/activeEffects/eventLastHit). */
+/** Record one event's occurrence (text + expiry only; the model decides the emotional/sleepiness effect). */
 function applyEvent(st: AgentState, ev: RandomEvent, to: number): void {
-  st.sleepiness = clamp(st.sleepiness + ev.sleepinessDelta, 0, 100);
-  st.emotions = applyEmotionDeltas(st.emotions, ev.emotionDeltas);
   st.activeEffects.push({
     eventId: ev.id,
     id: crypto.randomUUID(),
@@ -281,6 +289,11 @@ function cloneState(state: AgentState): AgentState {
  * consume the minute; eventLastMinute is written whether or not it hits.
  * Within a (non-empty) exclusiveGroup at most one fires per minute (first hit in the group stops it;
  * cooldown/miss does not block the rest).
+ * Effect lifetime = min(durationMinutes (≤1 day), until the next roll): when this round casts any
+ * die (a cron match that actually consumes its minute and passes cooldown, hit or miss), every
+ * effect that was active before this round is ended at `to`; the caller's expireEvents then drops
+ * it. Effects fired in this round are unaffected and keep their full duration. An event's text stays
+ * visible until a later roll decides the next state; the one-day cap bounds how long it can persist.
  * Returns a new state (the caller saves it).
  */
 export function rollDailyEvents(state: AgentState, config: RandomEventsConfigLike, now: unknown, timezone: unknown): AgentState {
@@ -290,6 +303,9 @@ export function rollDailyEvents(state: AgentState, config: RandomEventsConfigLik
   if (cfg.randomEventsEnabled !== true) return st;
   const minuteKey = Math.floor(to / 60000);
   const events = sanitizeEvents(cfg.randomEvents);
+  // Count of effects active before this round; new ones are push()ed onto the same (already cloned)
+  // array, so a numeric snapshot is needed to retire only the old effects and not this round's hits.
+  const priorCount = st.activeEffects.length;
   // Group member indices (in config array order); '' does not participate in exclusivity.
   const groupMembers = new Map<string, number[]>();
   for (let i = 0; i < events.length; i += 1) {
@@ -303,11 +319,13 @@ export function rollDailyEvents(state: AgentState, config: RandomEventsConfigLik
     return Number.isFinite(lastHit) && (to - lastHit) < ev.cooldownDays * 86400e3;
   };
   /** Roll one event; returns whether it fired. A cron miss does not consume the minute. */
+  let castDie = false;
   const rollOne = (ev: RandomEvent): boolean => {
     if (st.eventLastMinute[ev.id] === minuteKey) return false;
     if (!cronMatches(ev.cron, to, timezone)) return false;
     st.eventLastMinute[ev.id] = minuteKey;
     if (inCooldown(ev)) return false;
+    castDie = true; // a real probability roll happened this round (hit or miss)
     if (Math.random() >= ev.probability) return false;
     applyEvent(st, ev, to);
     return true;
@@ -318,12 +336,30 @@ export function rollDailyEvents(state: AgentState, config: RandomEventsConfigLik
     if (ev.exclusiveGroup !== '') {
       if (doneGroups.has(ev.exclusiveGroup)) continue;
       doneGroups.add(ev.exclusiveGroup);
+      const members = groupMembers.get(ev.exclusiveGroup)!;
       // Roll members in config order: cooldown/miss does not block the rest, one hit stops this group.
-      for (const mi of groupMembers.get(ev.exclusiveGroup)!) {
+      for (const mi of members) {
         if (rollOne(events[mi])) break;
+      }
+      // Per-minute gate for the whole group: once any member has consumed this minute (cron matched,
+      // whether it hit or not), mark every member consumed so a later call in the same minute cannot
+      // re-roll a non-fired member. Members all share one cron (sanitizeEvents enforces it), so a
+      // cron miss leaves none marked and the minute stays unconsumed.
+      if (members.some((mi) => st.eventLastMinute[events[mi].id] === minuteKey)) {
+        for (const mi of members) st.eventLastMinute[events[mi].id] = minuteKey;
       }
     } else {
       rollOne(ev);
+    }
+  }
+  // "Until next roll": retire effects that were active before this round. Pull endsAt back to `to`
+  // (never forward, so an effect that was already due earlier is not extended). The caller applies
+  // expireEvents immediately after, which removes endsAt ≤ to. Effects created this round are kept
+  // at their full endsAt and remain visible.
+  if (castDie && priorCount > 0) {
+    for (let i = 0; i < priorCount; i += 1) {
+      const eff = st.activeEffects[i];
+      if (Number.isFinite(eff.endsAt) && eff.endsAt > to) eff.endsAt = to;
     }
   }
   return st;
@@ -351,5 +387,5 @@ export function activeEvents(state: AgentState, now: unknown): Array<{ eventId: 
     }));
 }
 
-/** Exports for tests (same-name semantics as DSH). */
-export type { ActiveEffect, RandomEvent };
+/** RandomEvent is re-exported here for config.ts. */
+export type { RandomEvent };
