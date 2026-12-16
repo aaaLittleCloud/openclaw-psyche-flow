@@ -5,7 +5,7 @@
 一个 [OpenClaw](https://docs.openclaw.ai) 插件,为你的智能体赋予**鲜活的内心状态**——逐轮更新的情绪分布、困倦度、日程和 cron 随机事件——全部由智能体通过模型工具自主维护。
 
 > [!NOTE]
-> 版本:0.5.1。完整流水线——情绪衰减/增长、自行上报的困倦速率、cron 随机事件与一次性事件增量——均有单元测试覆盖(186 项)。
+> 版本:0.5.2。完整流水线——情绪衰减/增长、自行上报的困倦速率、cron 随机事件与一次性事件增量——均有单元测试覆盖(186 项)。
 
 ---
 
@@ -45,7 +45,7 @@
 ### 3.1 普通用户(已发布包)
 
 ```bash
-openclaw plugins install openclaw-psyche-flow --accept-capabilities
+openclaw plugins install npm:@aaalittlecloud/openclaw-psyche-flow --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json   # loaded 表示成功
 ```
@@ -58,9 +58,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded 表示成功
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.5.1.tgz
+npm pack                       # → aaalittlecloud-openclaw-psyche-flow-0.5.2.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.1.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./aaalittlecloud-openclaw-psyche-flow-0.5.2.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```

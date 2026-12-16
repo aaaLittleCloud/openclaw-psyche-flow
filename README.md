@@ -7,7 +7,7 @@ per-turn emotion distribution, sleepiness, a daily schedule and cron random even
 by the agent through model tools.
 
 > [!NOTE]
-> Version: 0.5.1. The full pipeline — emotion decay/growth, self-reported sleepiness rate, cron random
+> Version: 0.5.2. The full pipeline — emotion decay/growth, self-reported sleepiness rate, cron random
 > events and one-shot event deltas — is unit-tested (186 tests).
 
 ---
@@ -48,7 +48,7 @@ Requires Node.js ≥ 24.16.0 (< 25) or ≥ 26.1.0, and OpenClaw ≥ 2026.11.5.
 ### 3.1 Users (published package)
 
 ```bash
-openclaw plugins install openclaw-psyche-flow --accept-capabilities
+openclaw plugins install npm:@aaalittlecloud/openclaw-psyche-flow --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```
@@ -62,9 +62,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.5.1.tgz
+npm pack                       # → aaalittlecloud-openclaw-psyche-flow-0.5.2.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.1.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./aaalittlecloud-openclaw-psyche-flow-0.5.2.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
