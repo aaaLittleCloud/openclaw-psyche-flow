@@ -44,8 +44,8 @@ export interface MoodHistoryEntry {
 /**
  * Agent-level state (persisted shape, after shape-checking).
  *
- * Runtime fields (version/agentId/updatedAt/sleepiness/sleepinessAt/sleepinessRate/
- * emotionGrowth/emotions/moodHistory/activeEffects/eventLastHit/eventLastMinute/scheduleItems)
+ * Runtime fields (version/agentId/updatedAt/sleepiness/sleepinessAt/
+ * emotions/moodHistory/activeEffects/eventLastHit/eventLastMinute/scheduleItems)
  * always exist;
  * "config-override" fields (sleepinessCfg/timezone/budgetChars/refreshMinutes/
  * emotionCategories/randomEvents/randomEventsEnabled/voiceOutput) default to
@@ -59,10 +59,6 @@ export interface AgentState {
   updatedAt: number;
   sleepiness: number;
   sleepinessAt: number;
-  /** Model-reported per-hour sleepiness rate (negative = recover); holds until the agent reports a new one. */
-  sleepinessRate: number;
-  /** Model-reported per-hour activation rate for each non-calm emotion (0..1); calm has no growth (remainder). */
-  emotionGrowth: Record<string, number>;
   sleepinessCfg?: SleepinessCfg;
   timezone?: string;
   budgetChars?: number;

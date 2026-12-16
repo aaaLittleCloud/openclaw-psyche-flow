@@ -2,71 +2,56 @@
  * openclaw-psyche-flow — sleepiness model.
  *
  * A single sleepiness variable (0 = fully awake, 100 = exhausted). Sleepiness moves from two sources:
- *  ① reported rate — while the agent is awake, sleepiness drifts by `state.sleepinessRate`
- *     (per-hour rate, ±, negative = recover). The agent reports the rate via psyche_feel based on its
- *     current activity; between reports the last rate holds.
+ *  ① schedule target — while a schedule slot with a sleepinessTarget is active, sleepiness approaches
+ *     that target exponentially (nonlinear, fast early / slow near target); outside a slot it holds.
  *  ② reply drain — replies add sleepiness per character (sleepinessCfg.drainPerReplyChar).
- * Pure functions, never throw.
+ * The model can never write sleepiness directly. Pure functions, never throw; values have 2 decimals.
  */
 import { clamp, num } from './utils.js';
+import { round2 } from './mood-math.js';
 
-/** Sleepiness config (the agent-reported rate lives on state, not here). */
+/** Sleepiness config: reply drain rate. */
 export interface SleepinessCfg {
   drainPerReplyChar: number;
 }
 
 /**
- * Sanitize sleepiness config: {drainPerReplyChar 0..1 default 0.01 (added per reply char, positive =
- * sleepier)}. The per-hour drift rate is held on state as `sleepinessRate`.
+ * Sanitize sleepiness config: drainPerReplyChar 0..1, default 0.01 (added per reply char).
  */
 export function sanitizeSleepinessCfg(raw: unknown): SleepinessCfg {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
   return { drainPerReplyChar: num(r.drainPerReplyChar, 0.01, 0, 1) };
 }
 
-/** Rate bounds (per hour): the model's sleepinessRate is clamped here and on write. */
-export const SLEEPINESS_RATE_MIN = -20;
-export const SLEEPINESS_RATE_MAX = 20;
-
-/** Sanitize an agent-reported sleepiness rate: finite → clamp to ±20/h, invalid → 0 (hold steady). */
-export function sanitizeSleepinessRate(raw: unknown): number {
-  const n = Number(raw);
-  return Number.isFinite(n) ? clamp(n, SLEEPINESS_RATE_MIN, SLEEPINESS_RATE_MAX) : 0;
-}
-
-/** Minimal state shape consumable by advanceSleepiness. */
+/** Minimal state shape consumable by drainForReply. */
 export interface SleepinessStateLike {
   sleepiness?: unknown;
-  sleepinessAt?: unknown;
-  sleepinessRate?: unknown;
 }
 
 /**
- * Advance sleepiness over Δt=(now-sleepinessAt) by the agent-reported hourly rate:
- * sleepiness += rate·ΔtHours (linear), then clamp 0..100. Δt is capped at 7 days so a long absence
- * cannot integrate an unbounded stretch; between emotion updates the last rate holds.
- * Returns {sleepiness, sleepinessAt} without mutating the input.
+ * Exponential approach of sleepiness toward a schedule target over dt hours:
+ *   v ← target + (v − target)·exp(−dt/τ)
+ * τ clamped 0.1..720 (default 2). Never overshoots; rounded to 2 decimals.
  */
-const RATE_CAP_MS = 7 * 1440 * 60_000;
-export function advanceSleepiness(state: SleepinessStateLike, now: unknown): { sleepiness: number; sleepinessAt: number } {
-  const st = (state && typeof state === 'object' && !Array.isArray(state)) ? state as Record<string, unknown> : {};
-  const to = Number.isFinite(now as number) ? Number(now) : Date.now();
-  const from = Number.isFinite(st.sleepinessAt as number) ? Number(st.sleepinessAt) : to;
-  const nextAt = to > from ? to : from;
-  let v = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : 0;
-  if (to > from) {
-    const dtMs = Math.min(to - from, RATE_CAP_MS);
-    const rate = sanitizeSleepinessRate(st.sleepinessRate);
-    v += rate * (dtMs / 3_600_000);
-  }
-  return { sleepiness: clamp(v, 0, 100), sleepinessAt: nextAt };
+export function approachSleepiness(
+  current: unknown,
+  target: unknown,
+  dtHours: unknown,
+  tauHours = 2,
+): number {
+  const v = clamp(Number(current), 0, 100);
+  const t = clamp(Number(target), 0, 100);
+  const dt = Math.max(0, Number.isFinite(Number(dtHours)) ? Number(dtHours) : 0);
+  const tau = clamp(Number.isFinite(Number(tauHours)) ? Number(tauHours) : 2, 0.1, 720);
+  if (!Number.isFinite(v) || !Number.isFinite(t) || dt <= 0) return round2(v);
+  return round2(clamp(t + (v - t) * Math.exp(-dt / tau), 0, 100));
 }
 
-/** Reply drain: sleepiness += textLength·drainPerReplyChar (positive = sleepier), clamp 0..100, returns the new value (does not mutate the input). */
+/** Reply drain: sleepiness += textLength·drainPerReplyChar, clamp 0..100, rounded to 2 decimals. */
 export function drainForReply(state: SleepinessStateLike, cfg: unknown, textLength: unknown): number {
   const c = sanitizeSleepinessCfg(cfg);
   const st = (state && typeof state === 'object' && !Array.isArray(state)) ? state as Record<string, unknown> : {};
   const len = Number.isFinite(textLength as number) ? Math.max(0, Number(textLength)) : 0;
   const v = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : 0;
-  return clamp(v + len * c.drainPerReplyChar, 0, 100);
+  return round2(clamp(v + len * c.drainPerReplyChar, 0, 100));
 }

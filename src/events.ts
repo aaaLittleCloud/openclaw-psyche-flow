@@ -3,7 +3,7 @@
  *
  * Events fire on a cron schedule (field order: minute hour weekday date month, all AND semantics);
  * each matching minute rolls the dice at most once (eventLastMinute is the per-minute gate); a hit
- * only records its text + duration (the model decides the emotional/sleepiness effect);
+ * applies its one-shot emotion/sleepiness deltas and records its text + duration;
  * events sharing a non-empty exclusiveGroup have at most one firing per minute (first hit in the
  * group stops it). An effect lives until min(durationMinutes, the next roll): durationMinutes is
  * capped at one day (1440), and when a later round actually casts a die, every effect active from
@@ -350,7 +350,7 @@ export function rollDailyEvents(state: AgentState, config: RandomEventsConfigLik
   const minuteKey = Math.floor(to / 60000);
   const events = sanitizeEvents(cfg.randomEvents);
   // Count of effects active before this round; new ones are push()ed onto the same (already cloned)
-  // array, so a numeric snapshot is needed to retire only the old effects and not this round's hits.
+  // array, so a numeric snapshot is needed to retire only expired effects and not this round's hits.
   const priorCount = st.activeEffects.length;
   // Group member indices (in config array order); '' does not participate in exclusivity.
   const groupMembers = new Map<string, number[]>();

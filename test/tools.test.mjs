@@ -38,7 +38,7 @@ test('configSet scope=agent partial emotions patch keeps custom categories', asy
   assert.equal(st.emotionCategories.find((c) => c.id === 'joy').halfLifeHours, 2, 'custom halfLifeHours should not be reset to default 4');
 });
 
-test('configSet: removed background-update params inside emotions are ignored', async () => {
+test('configSet: unknown emotion config fields are ignored', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   await store.set('main', defaultAgentState('main', cfg));
@@ -48,14 +48,14 @@ test('configSet: removed background-update params inside emotions are ignored', 
     CTX,
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotions: { minTurns: 7, debounceMinutes: 0.5 } } });
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { emotions: { bogusA: 7, bogusB: 0.5 } } });
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
-  assert.equal('emotionUpdate' in st, false, 'no emotionUpdate field is created');
+  assert.equal('bogusA' in st, false);
   assert.equal(st.emotionCategories.length, 8, 'categories fall back to the 8 defaults');
 });
 
-test('configSet: scheduleTypes removed, ignored as unknown key and reported', async () => {
+test('configSet: unknown template fields are ignored and reported', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store } = makeStore(cfg);
   let currentCfg = cfg;
@@ -64,7 +64,7 @@ test('configSet: scheduleTypes removed, ignored as unknown key and reported', as
     CTX,
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'template', patch: { scheduleTypes: [{ id: 'work', sleepinessPerHour: 3 }] } });
+  const res = await configSet.execute('c1', { scope: 'template', patch: { bogusField: [{ id: 'work' }] } });
   assert.equal(res.details.ok, false);
   assert.match(res.content[0].text, /unknown keys/);
 });
@@ -72,7 +72,7 @@ test('configSet: scheduleTypes removed, ignored as unknown key and reported', as
 test('psyche_state_reset builds the default state with the real agentId and restores the template initial sleepiness and emotions', async () => {
   const cfg = resolveConfig({ whitelist: ['main'], initialSleepiness: 25, emotions: { categories: [{ id: 'joy', halfLifeHours: 2 }] } });
   const { store, mem } = makeStore(cfg);
-  await store.set('main', { ...defaultAgentState('STALE', cfg), sleepiness: 80, emotions: { calm: 1, joy: 0, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0 } });
+  await store.set('main', { ...defaultAgentState('agent-x', cfg), sleepiness: 80, emotions: { calm: 1, joy: 0, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0 } });
   const tools = createTools(
     { store, getConfig: () => cfg, setConfig: () => {} },
     CTX,
@@ -161,8 +161,23 @@ test('scheduleSet scope=global rejected for a non-whitelisted agent', async () =
   const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
   const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal' }] });
   assert.equal(res.details.ok, false);
-  assert.match(res.content[0].text, /Cannot determine the current agent/);
+  assert.match(res.content[0].text, /not on the psyche-flow whitelist/i);
   assert.equal(currentCfg.scheduleItems.length, 0, 'global schedule should not be written');
+});
+
+test('non-whitelisted denial explains both fixes (join whitelist or remove tools)', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store } = makeStore(cfg);
+  const tools = createTools(
+    { store, getConfig: () => cfg, setConfig: () => {}, setSchedule: () => {} },
+    { agentId: 'other', sessionKey: 'agent:other' },
+  );
+  const query = tools.find((t) => t.name === 'psyche_schedule_query');
+  const res = await query.execute('c1', { scope: 'global' });
+  assert.equal(res.details.ok, false);
+  assert.match(res.content[0].text, /not on the psyche-flow whitelist/i);
+  assert.match(res.content[0].text, /whitelist in openclaw\.json/i, 'should explain how to join the whitelist');
+  assert.match(res.content[0].text, /remove the psyche-flow tools from your tool allowlist/i, 'should offer removing the tools as the alternative');
 });
 
 test('scheduleSet without scope defaults to agent and does not write the global schedule', async () => {
@@ -226,7 +241,7 @@ test('scheduleQuery scope=global rejected for non-whitelisted agent', async () =
   const scheduleQuery = tools.find((t) => t.name === 'psyche_schedule_query');
   const res = await scheduleQuery.execute('c1', { scope: 'global' });
   assert.equal(res.details.ok, false);
-  assert.match(res.content[0].text, /Cannot determine the current agent/);
+  assert.match(res.content[0].text, /not on the psyche-flow whitelist/i);
 });
 
 test('configSet scope=template rejected for non-whitelisted agent', async () => {
@@ -240,7 +255,7 @@ test('configSet scope=template rejected for non-whitelisted agent', async () => 
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
   const res = await configSet.execute('c1', { scope: 'template', patch: { timezone: 'UTC' } });
   assert.equal(res.details.ok, false);
-  assert.match(res.content[0].text, /Cannot determine the current agent/);
+  assert.match(res.content[0].text, /not on the psyche-flow whitelist/i);
   assert.equal(currentCfg.timezone, 'Asia/Shanghai', 'template should not be written');
 });
 
@@ -254,7 +269,7 @@ test('AgentStateStore.get backfills a missing agentId (symmetric with set)', asy
   assert.equal(st.agentId, 'main', 'the read state should backfill the real agentId');
 });
 
-test('withAgentLock serial chain cleans up its own lock after settle (locks no longer only grow)', async () => {
+test('withAgentLock serial chain cleans up its own lock after settle', async () => {
   const cfg = resolveConfig({});
   const { store } = makeStore(cfg);
   const out = await store.withAgentLock('main', async () => 42);
@@ -265,7 +280,7 @@ test('withAgentLock serial chain cleans up its own lock after settle (locks no l
   assert.equal(store.locks.size, 0, 'should still be empty after multiple serial calls');
 });
 
-test('configSet scope=agent initialSleepiness ignored (no longer a legacy alias for current sleepiness)', async () => {
+test('configSet scope=agent keeps initialSleepiness template-only', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
@@ -283,20 +298,20 @@ test('configSet scope=agent initialSleepiness ignored (no longer a legacy alias 
   assert.equal(mem.get('agent:main').sleepiness, 40, 'current sleepiness should not be overwritten by initialSleepiness');
 });
 
-test('configSet: emotionGrowth/sleepinessRate are no longer config fields (use psyche_feel)', async () => {
+test('configSet: unknown rate/growth fields are ignored', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   await store.set('main', defaultAgentState('main', cfg));
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
   const res = await configSet.execute('c1', { scope: 'agent', patch: { emotionGrowth: { joy: 0.5 }, sleepinessRate: -7 } });
-  assert.equal(res.details.ok, false, 'no modifiable field remains once both are removed');
+  assert.equal(res.details.ok, false);
   assert.match(res.content[0].text, /No modifiable fields/);
-  assert.deepEqual(mem.get('agent:main').emotionGrowth, {});
-  assert.equal(mem.get('agent:main').sleepinessRate, 0);
+  assert.equal('emotionGrowth' in mem.get('agent:main'), false);
+  assert.equal('sleepinessRate' in mem.get('agent:main'), false);
 });
 
-test('configSet: no auto-update overwrite warning exists any more', async () => {
+test('configSet: a normal field edit reports success without an overwrite warning', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store } = makeStore(cfg);
   await store.set('main', defaultAgentState('main', cfg));
@@ -307,32 +322,20 @@ test('configSet: no auto-update overwrite warning exists any more', async () => 
   assert.doesNotMatch(res.content[0].text, /will be overwritten|updateEnabled/);
 });
 
-test('configSet does NOT warn when no emotionGrowth is written', async () => {
-  const cfg = resolveConfig({ whitelist: ['main'] });
-  const { store } = makeStore(cfg);
-  await store.set('main', defaultAgentState('main', cfg));
-  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
-  const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { budgetChars: 1300 } });
-  assert.equal(res.details.ok, true);
-  assert.doesNotMatch(res.content[0].text, /will be overwritten/);
-});
-
-test('psyche_config_query reports self-reported rate model, not debounce params', async () => {
+test('psyche_config_query reports the current state model', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
-  s.sleepinessRate = -6;
-  s.moodHistory = [{ at: Date.now(), reason: 'Self-reported: growth for 1 emotion' }];
+  s.moodHistory = [{ at: Date.now(), reason: 'Self-reported: joy 14%' }];
   await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configQuery = tools.find((t) => t.name === 'psyche_config_query');
   const res = await configQuery.execute('c1', {});
   assert.equal(res.details.ok, true);
   const text = res.content[0].text;
-  assert.doesNotMatch(text, /debounce|minTurns|inference timeout/);
+  assert.doesNotMatch(text, /debounce|minTurns|inference timeout|reported rate/);
   assert.match(text, /psyche_feel/);
-  assert.match(text, /reported rate -6\/h/);
+  assert.match(text, /schedule/i);
   assert.match(text, /Self-reported/);
 });
 
@@ -367,12 +370,11 @@ test('eventSet add without id: auto-generates id and writes (P1-8)', async () =>
   assert.ok(evs[0].id, 'new event should auto-generate an id');
 });
 
-test('psyche_state_reset scope=emotions resets distribution, growth rates and history (T-13)', async () => {
+test('psyche_state_reset scope=emotions resets distribution and history (T-13)', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
   s.emotions = { calm: 0, joy: 1, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
-  s.emotionGrowth = { joy: 0.7 };
   s.moodHistory = [{ at: Date.now(), reason: 'old' }];
   await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
@@ -381,7 +383,6 @@ test('psyche_state_reset scope=emotions resets distribution, growth rates and hi
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
   assert.equal(st.emotions.calm, 1, 'emotions reset to fully calm');
-  assert.deepEqual(st.emotionGrowth, {}, 'growth rates reset');
   assert.deepEqual(st.moodHistory, [], 'history cleared');
 });
 
@@ -538,10 +539,10 @@ test('psyche_state_reset scope=config deletes config overrides so they fall back
   assert.equal('timezone' in st, false);
   assert.equal('budgetChars' in st, false);
   assert.equal('emotionCategories' in st, false);
-  assert.equal('resetEpoch' in st, false, 'no reset-epoch field exists any more');
+  assert.equal('resetEpoch' in st, false);
 });
 
-test('scheduleSet scope=agent remove all entries leaves the schedule empty (no default re-add)', async () => {
+test('scheduleSet scope=agent remove all entries leaves the schedule empty', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
@@ -611,7 +612,7 @@ test('configSet scope=agent/template partial sleepinessCfg patch keeps the other
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
   // agent scope: a patch with an unknown key is sanitized away, effective config inherited on read
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { sleepinessCfg: { legacyDrift: { work: 5 } } } });
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { sleepinessCfg: { bogusField: { work: 5 } } } });
   assert.equal(res.details.ok, true);
   assert.deepEqual(mem.get('agent:main').sleepinessCfg, { drainPerReplyChar: 0.05 });
 });
@@ -674,9 +675,9 @@ test('scheduleSet scope=global gives no lock warning when scheduleItems is not a
   assert.doesNotMatch(res.content[0].text, /openclaw\.json/);
 });
 
-// --- Regression: duplicate explicit event ids must fail loudly, never silently drop the new event ---
+// --- Duplicate explicit event ids are rejected and reported to the caller ---
 
-test('eventSet add rejects a duplicate explicit id instead of reporting success and dropping it on reload', async () => {
+test('eventSet add rejects a duplicate explicit id', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   const initial = defaultAgentState('main', cfg);
@@ -685,12 +686,11 @@ test('eventSet add rejects a duplicate explicit id instead of reporting success 
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const eventSet = tools.find((t) => t.name === 'psyche_event_set');
   const res = await eventSet.execute('c1', { action: 'add', entries: [{ id: 'dup', name: 'New', text: 'new', cron: '0 10 * * *' }] });
-  // eventSet reports per-entry problems in the summary (it does not flip details.ok on partial failure).
-  // What matters: the collision is surfaced to the caller, and the new event is NOT silently accepted.
+  // eventSet reports per-entry problems in the summary; details.ok stays true on partial failure.
   assert.match(res.content[0].text, /already exists/);
   assert.match(res.content[0].text, /update/);
-  assert.doesNotMatch(res.content[0].text, /Added 1 event\(s\)/, 'must not claim the duplicate was added');
-  // The original event must survive unchanged; no duplicate was appended and nothing was silently dropped.
+  assert.doesNotMatch(res.content[0].text, /Added 1 event\(s\)/);
+  // The original event survives unchanged.
   const evs = resolveAgentState(mem.get('agent:main'), cfg).randomEvents;
   assert.equal(evs.length, 1);
   assert.equal(evs[0].name, 'Old', 'the original event should be untouched');

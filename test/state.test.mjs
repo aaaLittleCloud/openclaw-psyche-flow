@@ -18,11 +18,11 @@ test('defaultAgentState: config-override fields are all unset (not persisted)', 
   assert.equal(typeof s.emotions.calm, 'number');
   assert.equal(Array.isArray(s.scheduleItems), true);
   assert.equal(s.scheduleItems.length, 0, 'schedule starts empty — no built-in type table');
-  assert.equal(s.sleepinessRate, 0, 'sleepiness rate starts at 0 (steady) until the agent reports one');
-  assert.deepEqual(s.emotionGrowth, {}, 'emotion growth rates start empty');
+  assert.equal('sleepinessRate' in s, false);
+  assert.equal('emotionGrowth' in s, false);
 });
 
-test('defaultAgentState: schedule starts empty (sleepiness recovery is model-driven, not a built-in entry)', () => {
+test('defaultAgentState: schedule starts empty', () => {
   const s = defaultAgentState('s1', resolveConfig({}));
   assert.deepEqual(s.scheduleItems, []);
 });
@@ -30,7 +30,7 @@ test('defaultAgentState: schedule starts empty (sleepiness recovery is model-dri
 test('sanitizeAgentState: missing scheduleItems → empty; user schedule kept as-is', () => {
   const { scheduleItems: _omit, ...withoutField } = defaultAgentState('s1');
   const cleaned = sanitizeAgentState(withoutField);
-  assert.equal(cleaned.scheduleItems.length, 0, 'no default sleep re-added');
+  assert.equal(cleaned.scheduleItems.length, 0);
 
   const withEntry = { ...defaultAgentState('s1'), scheduleItems: [{ id: 'w', title: 'Work', weekday: 1, start: '09:00', end: '18:00' }] };
   const cleanedWork = sanitizeAgentState(withEntry);
@@ -70,17 +70,16 @@ test('sanitizeAgentState: cleans object overrides when present (sleepinessCfg ke
   assert.deepEqual(cleaned.sleepinessCfg, { drainPerReplyChar: 0.05 }, 'unknown keys removed');
 });
 
-test('sanitizeAgentState: sleepinessRate clamped ±20, emotionGrowth keeps only 8 keys 0..1 and drops calm', () => {
+test('sanitizeAgentState: unknown fields are dropped from persisted state', () => {
   const raw = {
     ...defaultAgentState('s1'),
-    sleepinessRate: 999,
-    emotionGrowth: { joy: 0.5, calm: 0.9, junk: 3, anger: -1, surprise: 2, sadness: 'x' },
+    bogusRate: 999,
+    bogusGrowth: { joy: 0.5, calm: 0.9 },
   };
   const cleaned = sanitizeAgentState(raw);
-  assert.equal(cleaned.sleepinessRate, 20, 'rate clamped to +20/h');
-  assert.equal(sanitizeAgentState({ ...defaultAgentState('s1'), sleepinessRate: -999 }).sleepinessRate, -20);
-  assert.equal(sanitizeAgentState({ ...defaultAgentState('s1'), sleepinessRate: 'x' }).sleepinessRate, 0);
-  assert.deepEqual(cleaned.emotionGrowth, { joy: 0.5, anger: 0, surprise: 1 });
+  assert.equal('bogusRate' in cleaned, false);
+  assert.equal('bogusGrowth' in cleaned, false);
+  assert.ok(Math.abs(Object.values(cleaned.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-9);
 });
 
 test('resolveAgentState: unset fields fall back to global, explicit override wins', () => {
@@ -125,20 +124,20 @@ test('sanitizeAgentState round-trip: unset state stays unset after reload', () =
   for (const k of CONFIG_FIELDS) assert.equal(reloaded[k], undefined, `${k} should stay unset`);
 });
 
-test('sanitizeAgentState: removed background-inference fields are not retained', () => {
+test('sanitizeAgentState: unknown state fields are not retained', () => {
   const now = Date.now();
   const raw = {
     ...defaultAgentState('s1'),
-    pendingExchange: [{ at: now, text: 'old dialogue' }],
-    resetEpoch: 7,
-    lastMoodUpdate: { at: now, reason: 'old' },
-    emotionUpdate: { minTurns: 4, debounceMinutes: 2 },
+    bogusExchange: [{ at: now, text: 'x' }],
+    bogusEpoch: 7,
+    bogusMood: { at: now, reason: 'x' },
+    bogusUpdate: { a: 4, b: 2 },
   };
   const cleaned = sanitizeAgentState(raw);
-  assert.equal('pendingExchange' in cleaned, false, 'pendingExchange dropped');
-  assert.equal('resetEpoch' in cleaned, false, 'resetEpoch dropped');
-  assert.equal('lastMoodUpdate' in cleaned, false, 'lastMoodUpdate dropped');
-  assert.equal('emotionUpdate' in cleaned, false, 'emotionUpdate dropped');
+  assert.equal('bogusExchange' in cleaned, false);
+  assert.equal('bogusEpoch' in cleaned, false);
+  assert.equal('bogusMood' in cleaned, false);
+  assert.equal('bogusUpdate' in cleaned, false);
 });
 
 test('sanitizeAgentState: moodHistory cleaned newest-first and bounded to 10', () => {

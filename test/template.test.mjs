@@ -13,11 +13,15 @@ test('template round-trip: template fields survive serialization, and do not inc
     initialSleepiness: 40,
     randomEventsEnabled: false,
     randomEvents: [{ id: 'e1', name: 'Event', text: 'Text', cron: '0 9 * * *', probability: 0.7 }],
-    scheduleItems: [{ id: 'x', title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal', note: '' }],
+    scheduleItems: [{ id: 'x', title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', note: '' }],
   });
 
   const t1 = templateFromConfig(cfg);
-  const t2 = sanitizeTemplateState(t1);
+  const t2 = sanitizeTemplateState({
+    ...t1,
+    bogusField: 1,
+    sleepinessCfg: { ...t1.sleepinessCfg, bogusNested: 2 },
+  });
   assert.ok(t2, 'valid template should be accepted');
   assert.equal(t2.timezone, 'UTC');
   assert.equal(t2.budgetChars, 2000);
@@ -25,8 +29,8 @@ test('template round-trip: template fields survive serialization, and do not inc
   assert.equal(t2.emotions.categories.find((c) => c.id === 'joy').halfLifeHours, 2);
   assert.equal(t2.sleepinessCfg.drainPerReplyChar, 0.05);
   assert.equal(t2.initialSleepiness, 40);
-  assert.equal('scheduleTypes' in t2, false, 'scheduleTypes removed');
-  assert.equal('idlePerHour' in t2.sleepinessCfg, false, 'sleepinessCfg.idlePerHour removed');
+  assert.equal('bogusField' in t2, false);
+  assert.equal('bogusNested' in t2.sleepinessCfg, false);
   assert.equal(t2.randomEventsEnabled, false);
   assert.equal(t2.randomEvents.length, 1);
   assert.equal('scheduleItems' in t2, false, 'template should not contain scheduleItems (schedule is persisted separately)');

@@ -5,14 +5,16 @@
  *   guardText → time/activity + mood (core group, shared 60% budget) → today's state → upcoming schedule → instruction.
  * The guard is always first and kept whole; the core group truncates from the tail (mood yields first); data
  * sections truncate from the tail when out of space; the instruction is always last and dropped whole when out of space.
+ * Activity/mood/schedule/event lines are labeled as data; the final line is the only behavior guidance.
  * Output is always ≤ maxChars; length measured by [...str].length. Pure function, does not mutate input.
  */
 import { clamp } from './utils.js';
 import {
   sanitizeScheduleItems, timeInZone, currentActivity, upcoming, formatItem,
 } from './schedule.js';
-import { advanceEmotions, applyEmotionGrowth, topEmotions } from './emotions.js';
-import { advanceSleepiness } from './energy.js';
+import { topEmotions } from './emotions.js';
+import { advanceEmotionState } from './advance.js';
+import { approachSleepiness } from './energy.js';
 import { activeEvents } from './events.js';
 import { resolveAgentState } from './state.js';
 import { voiceProbability } from './voice.js';
@@ -105,7 +107,9 @@ export function buildInjection(parts: InjectionParts): string {
 
   // 2) Core group: time + activity (merged into a single prefix with one ellipsis) + mood (suffix). Shares 60%
   //    of the content budget, truncated from the tail.
-  let prefix = str(p.timeLabel) + str(p.activityText);
+  const timeLabel = str(p.timeLabel);
+  const activityText = str(p.activityText);
+  let prefix = timeLabel + (timeLabel !== '' && activityText !== '' ? ' ' : '') + activityText;
   let suffix = str(p.stateText);
   const coreBudget = Math.max(0, Math.floor(contentMax * 0.6) - 2);
   if (clen(prefix) + clen(suffix) > coreBudget) {
@@ -161,18 +165,28 @@ export function renderInjection(
   const resolved = resolveAgentState(state, config);
   const zone = resolved.timezone;
 
-  const advanced = advanceEmotions(resolved.emotionCategories, resolved.emotions, state.updatedAt, to);
-  const dtHours = to > state.updatedAt ? (to - state.updatedAt) / 3600e3 : 0;
-  const grown = applyEmotionGrowth(advanced.values, state.emotionGrowth, dtHours);
-  const sleepinessRes = advanceSleepiness(state, to);
+  const caNow = currentActivity(items, to, zone);
+  const slot = caNow.kind === 'item' ? caNow.item : null;
+  const grown = advanceEmotionState(
+    resolved.emotionCategories, state.emotions, slot?.emotionTargets ?? null, slot?.tauHours ?? 2,
+    state.updatedAt, to,
+  );
+  // Sleepiness is advanced by advanceAgentState before renderInjection in the live path; here it is
+  // advanced to `to` only when a schedule target is active (mirroring advance.ts), else held.
+  let sleepiness = state.sleepiness;
+  if (slot && slot.sleepinessTarget !== undefined && slot.sleepinessTarget !== null) {
+    const dtHours = to > state.sleepinessAt ? (to - state.sleepinessAt) / 3600e3 : 0;
+    sleepiness = approachSleepiness(state.sleepiness, slot.sleepinessTarget, dtHours, slot.tauHours ?? 2);
+  }
+  const sleepinessRes = { sleepiness };
 
   const t = timeInZone(roundTime(to, resolved.refreshMinutes), zone);
   const timeLabel = `It is ${t.weekdayName} ${t.hhmm} (${zone}).`;
 
   const ca = currentActivity(items, to, zone);
   const activityText = ca.kind === 'item'
-    ? `You are doing: ${formatItem(ca.item)}`
-    : 'You are in free time now.';
+    ? `Activity (data): ${formatItem(ca.item)}`
+    : 'Activity (data): free time now.';
 
   const catNames: Record<string, string> = Object.fromEntries(
     resolved.emotionCategories.map((c) => [c.id, c.name]),
@@ -180,8 +194,8 @@ export function renderInjection(
   // Show only the top 3 non-calm emotions — never a calm percentage. Zero-percent emotions are dropped.
   const top = topEmotions(grown, 3, catNames, ['calm']).filter((e) => e.percent > 0);
   const stateText = top.length > 0
-    ? `Mood: ${top.map((e) => `${e.name} ${e.percent}%`).join(' · ')}.`
-    : 'Mood: calm.';
+    ? `Mood (state data): ${top.map((e) => `${e.name} ${e.percent}%`).join(' · ')}.`
+    : 'Mood (state data): calm.';
 
   const effects = activeEvents(state, to);
   const effectsText = effects.length > 0 ? `Today's state (data): ${effects.map((e) => e.text).join('; ')}` : '';
@@ -189,7 +203,7 @@ export function renderInjection(
   const upToday = upcoming(items, to, zone, 5).filter((u) => u.label === 'Today');
   const scheduleText = upToday.length > 0
     ? `Up next (data): ${upToday.map((u) => formatItem(u.item)).join('; ')}`
-    : 'No more plans for the rest of today; you are free.';
+    : 'Up next (data): nothing scheduled for the rest of today.';
 
   // When voiceOutput is on, append the voice tendency score as a hint (a deterministic score, not a sampled probability or command),
   // including a length expectation that scales with tiredness.
@@ -197,7 +211,7 @@ export function renderInjection(
     ? ` ${voiceHint(voiceProbability(grown, sleepinessRes.sleepiness), sleepinessRes.sleepiness)}`
     : '';
 
-  const instructionText = `${sleepinessInstruction(sleepinessRes.sleepiness)}${BEHAVIOR_INSTRUCTION}${voiceText}`;
+  const instructionText = `${sleepinessInstruction(sleepinessRes.sleepiness)} ${BEHAVIOR_INSTRUCTION}${voiceText}`;
 
   return buildInjection({
     timeLabel,

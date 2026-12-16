@@ -9,7 +9,7 @@ import { resolveAgentState } from "./src/state.js";
 import { renderInjection } from "./src/injection.js";
 import { authorizeInjection, type AgentContextLike } from "./src/whitelist.js";
 import { advanceAgentState } from "./src/advance.js";
-import { advanceSleepiness, drainForReply } from "./src/energy.js";
+import { drainForReply } from "./src/energy.js";
 import { createTools } from "./src/tools.js";
 import type { AgentState } from "./src/types.js";
 import { createLog } from "./src/log.js";
@@ -32,8 +32,7 @@ function textOf(content: unknown): string {
 
 /**
  * Pull all assistant text from agent_end's messages (used for sleepiness drain).
- * Every assistant message is CONCATENATED (newline-joined), not overwritten — so a multi-turn run
- * drains by the whole reply length instead of only the last message.
+ * Every assistant message is concatenated (newline-joined), so a multi-turn run drains by the whole reply length.
  */
 function extractAssistantText(messages: unknown): string {
   const parts: string[] = [];
@@ -170,8 +169,8 @@ export default definePluginEntry({
         return { appendContext: dynamic };
       });
 
-      // 4. agent_end: sleepiness drain by reply length (idempotent per runId). Emotion and sleepiness
-      // rates are reported by the model through psyche_feel, which it calls in the same turn it replies.
+      // 4. agent_end: sleepiness drain by reply length (idempotent per runId). Instant emotion deltas
+      // are reported through psyche_feel; schedule targets are approached in before_prompt_build.
       api.on("agent_end", async (event, ctx) => {
         log.debug("agent_end: stage entered");
         await ensureTemplateReady();
@@ -184,8 +183,7 @@ export default definePluginEntry({
             return;
           }
           seenRuns.add(runId);
-          // Bounded fallback: evict the single oldest runId (FIFO) so the set never grows unbounded and
-          // the dedup window stays a stable ~256 most-recent runs instead of dropping a whole 128 batch.
+          // Bounded FIFO: evict the oldest runId so the dedup window holds the ~256 most-recent runs.
           if (seenRuns.size > 256) {
             const oldest = seenRuns.values().next().value;
             if (oldest !== undefined) seenRuns.delete(oldest);
@@ -214,13 +212,9 @@ export default definePluginEntry({
           await store.withAgentLock(key, async () => {
             const s = await store.get(key);
             const resolved = resolveAgentState(s, config);
-            // Advance sleepiness to now by the reported rate, then drain by reply length.
-            const advE = advanceSleepiness(s, now);
-            s.sleepiness = advE.sleepiness;
-            s.sleepinessAt = advE.sleepinessAt;
+            // Drain by reply length; rate-based drift is gone (schedule targets only).
             s.sleepiness = drainForReply(s, resolved.sleepinessCfg, [...assistantText].length);
-            // Anchor after the drain; never regress below the advance result on a system-clock rollback.
-            s.sleepinessAt = Math.max(now, advE.sleepinessAt);
+            s.sleepinessAt = Math.max(now, s.sleepinessAt ?? now);
             await store.set(key, s);
           });
           log.info(`agent_end: sleepiness drained for agent ${decision.agentId}`);

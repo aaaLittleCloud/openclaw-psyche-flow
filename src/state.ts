@@ -12,28 +12,25 @@
 import crypto from 'node:crypto';
 import { clamp, sanitizeInlineText } from './utils.js';
 import {
-  DEFAULT_EMOTIONS, normalizeEmotions, sanitizeEmotionConfig, EMOTION_IDS,
+  DEFAULT_EMOTIONS, normalizeEmotions, sanitizeEmotionConfig,
   type EmotionCategory,
 } from './emotions.js';
-import { sanitizeSleepinessCfg, sanitizeSleepinessRate, type SleepinessCfg } from './energy.js';
+import { sanitizeSleepinessCfg, type SleepinessCfg } from './energy.js';
 import { sanitizeScheduleItems, isValidTimezone } from './schedule.js';
 import { sanitizeEvents } from './events.js';
 import type { ResolvedConfig } from './config.js';
 import type { AgentState, RandomEvent, ActiveEffect, MoodHistoryEntry } from './types.js';
 
-/** Initial sleepiness (0 = fully awake; subsequent drift is model-reported via state.sleepinessRate). */
+/** Initial sleepiness (0 = fully awake; subsequent changes come from schedule targets, events and reply drain). */
 const DEFAULT_SLEEPINESS = 0;
-
-/** Initial sleepiness rate (per hour, negative = recover); the agent reports it via psyche_feel. */
-const DEFAULT_SLEEPINESS_RATE = 0;
 
 /**
  * Default agent-state factory (updatedAt/sleepinessAt share the same instant; emotions = fully calm,
  * no non-zero baseline). Contains only runtime fields; "config-override" fields are always unset and
  * fall back to global config on read. When config is given, a new agent inherits its template's
  * initial sleepiness (initialSleepiness) only — the emotion distribution always starts fully calm
- * (calm = 1, every other emotion 0) and the sleepiness rate starts at 0 (steady); the agent's own
- * schedule (scheduleItems) starts empty. Sleepiness recovery is agent-reported, not a built-in type table.
+ * (calm = 1, every other emotion 0); the agent's own schedule (scheduleItems) starts empty. Sleepiness
+ * and emotions change through schedule targets and reply drain, never via a model-reported rate.
  */
 export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | null): AgentState {
   const now = Date.now();
@@ -44,8 +41,6 @@ export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | nu
     updatedAt: now,
     sleepiness: cfg ? cfg.initialSleepiness : DEFAULT_SLEEPINESS,
     sleepinessAt: now,
-    sleepinessRate: DEFAULT_SLEEPINESS_RATE,
-    emotionGrowth: {},
     emotions: DEFAULT_EMOTIONS(),
     moodHistory: [],
     activeEffects: [],
@@ -53,19 +48,6 @@ export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | nu
     eventLastMinute: {},
     scheduleItems: [],
   };
-}
-
-/** Sanitize the agent-reported per-hour emotion growth map: keep only the 8 emotion keys, clamp 0..1, drop calm (no growth param). */
-export function sanitizeGrowth(raw: unknown): Record<string, number> {
-  const out: Record<string, number> = {};
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (k === 'calm') continue;
-      const n = Number(v);
-      if (EMOTION_IDS.includes(k as (typeof EMOTION_IDS)[number]) && Number.isFinite(n)) out[k] = clamp(n, 0, 1);
-    }
-  }
-  return out;
 }
 
 /**
@@ -83,8 +65,6 @@ export function sanitizeAgentState(raw: unknown): AgentState {
     ? clamp(Number(r.sleepiness), 0, 100)
     : fallback.sleepiness;
   const sleepinessAt = Number.isFinite(r.sleepinessAt) ? Number(r.sleepinessAt) : now;
-  const sleepinessRate = sanitizeSleepinessRate(r.sleepinessRate);
-  const emotionGrowth = sanitizeGrowth(r.emotionGrowth);
 
   // "Config-override" fields: keep and sanitize only when explicitly present; otherwise unset (fall back to global).
   const sleepinessCfg: SleepinessCfg | undefined =
@@ -158,8 +138,6 @@ export function sanitizeAgentState(raw: unknown): AgentState {
     updatedAt: Number.isFinite(r.updatedAt) ? Number(r.updatedAt) : now,
     sleepiness,
     sleepinessAt,
-    sleepinessRate,
-    emotionGrowth,
     emotions: normalizeEmotions(r.emotions),
     moodHistory: moodHistory.slice(0, 10),
     activeEffects,

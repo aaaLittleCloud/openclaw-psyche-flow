@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   EMOTION_IDS, EMOTION_NAMES, DEFAULT_EMOTIONS, sanitizeEmotionConfig,
-  advanceEmotions, normalizeEmotions, applyEmotionGrowth, topEmotions,
+  advanceEmotions, normalizeEmotions, topEmotions,
 } from '../src/emotions.ts';
 
 const H = 3600e3;
@@ -26,11 +26,9 @@ test('EMOTION_IDS / EMOTION_NAMES / DEFAULT_EMOTIONS: 8 kinds, fully calm, sum t
   assert.notStrictEqual(DEFAULT_EMOTIONS(), DEFAULT_EMOTIONS());
 });
 
-test('sanitizeEmotionConfig: default/non-object → 8 categories (no update-param fields)', () => {
+test('sanitizeEmotionConfig: default/non-object → 8 categories', () => {
   const out = sanitizeEmotionConfig(null);
   assert.deepEqual(Object.keys(out), ['categories'], 'only categories remain');
-  assert.equal('updateEnabled' in out, false);
-  assert.equal('minTurns' in out, false);
   assert.deepEqual(out.categories, [
     { id: 'joy', name: 'Joy', halfLifeHours: 4 },
     { id: 'sadness', name: 'Sadness', halfLifeHours: 6 },
@@ -45,7 +43,7 @@ test('sanitizeEmotionConfig: default/non-object → 8 categories (no update-para
 
 test('sanitizeEmotionConfig: numeric clamping and partial categories override (calm always null)', () => {
   const out = sanitizeEmotionConfig({
-    updateEnabled: 'x', debounceMinutes: 0, minTurns: 9,
+    junk: 1,
     categories: [
       { id: 'joy', halfLifeHours: 0 },
       { id: 'calm', halfLifeHours: 9, name: 'Serene' },
@@ -119,37 +117,6 @@ test('normalizeEmotions: sums to 1, all-0 → fully calm, negatives clamped to 0
   assert.ok(Math.abs(sum(part) - 1) < 1e-12);
 });
 
-test('applyEmotionGrowth: logistic growth rate·(1-p)·Δt, calm has no growth rate (remainder)', () => {
-  // from fully calm: joy rate=0.5, 1 hour → joy=0.5, normalized with calm=1 → joy=1/3, calm=2/3
-  const g = applyEmotionGrowth(DEFAULT_EMOTIONS(), { joy: 0.5 }, 1);
-  assert.ok(Math.abs(g.joy - 1 / 3) < 1e-9);
-  assert.ok(Math.abs(g.calm - 2 / 3) < 1e-9);
-  assert.ok(Math.abs(sum(g) - 1) < 1e-9);
-  // rate=0 → unchanged
-  assert.deepEqual(applyEmotionGrowth(DEFAULT_EMOTIONS(), { joy: 0 }, 10), DEFAULT_EMOTIONS());
-  // dt=0 / dt<0 → unchanged
-  assert.deepEqual(applyEmotionGrowth(DEFAULT_EMOTIONS(), { joy: 0.9 }, 0), DEFAULT_EMOTIONS());
-  assert.deepEqual(applyEmotionGrowth(DEFAULT_EMOTIONS(), { joy: 0.9 }, -1), DEFAULT_EMOTIONS());
-});
-
-test('applyEmotionGrowth: rate clamped 0..1, calm key ignored, growth slows near saturation', () => {
-  // rate clamped: joy rate=5 → 1; joy = 1·(1-0)·1 = 1, normalized with calm=1 → 0.5 each
-  const c = applyEmotionGrowth(DEFAULT_EMOTIONS(), { joy: 5 }, 1);
-  assert.ok(Math.abs(c.joy - 0.5) < 1e-9);
-  assert.ok(Math.abs(c.calm - 0.5) < 1e-9);
-  // negative rate → 0 (unchanged)
-  assert.deepEqual(applyEmotionGrowth(DEFAULT_EMOTIONS(), { joy: -1 }, 1), DEFAULT_EMOTIONS());
-  // calm key ignored (calm is the remainder, no growth rate)
-  assert.deepEqual(
-    applyEmotionGrowth(DEFAULT_EMOTIONS(), { joy: 0.5, calm: 1 }, 1),
-    applyEmotionGrowth(DEFAULT_EMOTIONS(), { joy: 0.5 }, 1),
-  );
-  // near saturation: joy already 0.8, rate 0.5, 1 hour → 0.8 + 0.5·(1-0.8)·1 = 0.9, normalized with calm=0.2 → 0.9/1.1
-  const sat = applyEmotionGrowth({ joy: 0.8, calm: 0.2 }, { joy: 0.5 }, 1);
-  assert.ok(Math.abs(sat.joy - 0.9 / 1.1) < 1e-9);
-  assert.ok(sat.joy < 0.9 + 1e-9, 'absolute growth slows with saturation');
-});
-
 test('topEmotions: descending, integer percent, n limit', () => {
   const top = topEmotions(DEFAULT_EMOTIONS(), 3);
   assert.deepEqual(top, [
@@ -183,14 +150,9 @@ test('topEmotions: exclude drops given ids (e.g. calm, only list the emotions th
   ]);
 });
 
-test('normalizeEmotions / applyEmotionGrowth: output only contains the 8 EMOTION_IDS keys (extra keys stripped)', () => {
+test('normalizeEmotions: output only contains the 8 EMOTION_IDS keys (extra keys stripped)', () => {
   const n = normalizeEmotions({ joy: 0.5, calm: 0.5, junk: 99 });
   assert.deepEqual(Object.keys(n).sort(), [...EMOTION_IDS].sort());
   assert.equal(n.junk, undefined);
   assert.ok(Math.abs(sum(n) - 1) < 1e-12);
-  const g = applyEmotionGrowth({ joy: 0.5, calm: 0.5, extra: 1 }, { joy: 0.1, bogus: 5 }, 1);
-  assert.deepEqual(Object.keys(g).sort(), [...EMOTION_IDS].sort());
-  assert.equal(g.bogus, undefined);
-  assert.equal(g.extra, undefined);
-  assert.ok(Math.abs(sum(g) - 1) < 1e-9);
 });

@@ -1,7 +1,7 @@
 {
   "id": "psyche-flow",
   "name": "PsycheFlow",
-  "description": "Living inner state for OpenClaw agents: an emotion distribution, sleepiness, a daily schedule and cron random events, injected per turn and maintained through model tools.",
+  "description": "Living inner state for OpenClaw agents: emotions, sleepiness, a daily schedule and cron events, injected each turn and driven by eight model tools.",
   "categories": ["other"],
   "contracts": {
     "tools": [
@@ -24,11 +24,11 @@
     "properties": {
       "allSessions": {
         "type": "boolean",
-        "description": "Inject into every agent instead of only the whitelisted ones."
+        "description": "Inject into every agent; overrides the whitelist."
       },
       "voiceOutput": {
         "type": "boolean",
-        "description": "When true, the injected prompt tells the agent a deterministic voice-tendency score 0..100 derived from its emotion distribution and sleepiness (higher when very happy, sad, or tired), plus a length expectation that is fuller when rested and briefer when tired. It is a tendency score, not a sampled probability or a command. Set true for agents that have a TTS model configured. Per-agent override via psyche_config_set scope=agent only — it is an agent switch, not a template field."
+        "description": "Deterministic 0..100 voice-tendency hint for TTS agents: fuller when rested, briefer when tired. A tendency, not a command. Per-agent only."
       },
       "whitelist": {
         "type": "array",
@@ -63,13 +63,13 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "id": { "type": "string", "description": "Fixed emotion id (joy/sadness/anger/calm/fear/disgust/surprise/contempt). Display names are fixed English and cannot be customized." },
+                "id": { "type": "string", "description": "Fixed id: joy/sadness/anger/calm/fear/disgust/surprise/contempt. Display names are fixed English." },
                 "halfLifeHours": {
                   "anyOf": [
                     { "type": "number", "minimum": 0.1, "maximum": 720 },
                     { "type": "null" }
                   ],
-                  "description": "Emotion decay half-life in hours. calm is always null (no half-life; it takes the remainder). Non-calm emotions decay exponentially to zero (no baseline floor)."
+                  "description": "Decay half-life in hours; calm is null. Non-calm emotions decay to zero."
                 }
               },
               "required": ["id"]
@@ -81,36 +81,36 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness added per reply character (0..1; higher = sleepier). The per-hour rate is reported by the agent via psyche_feel (state.sleepinessRate)." }
+          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness per reply character (0..1); psyche_feel never sets sleepiness." }
         }
       },
       "initialSleepiness": {
         "type": "integer",
         "minimum": 0,
         "maximum": 100,
-        "description": "Initial sleepiness for new agents (0 = fully awake); psyche_state_reset restores to this value too."
+        "description": "New-agent sleepiness 0..100; state reset restores it."
       },
       "randomEventsEnabled": { "type": "boolean" },
       "randomEvents": {
         "type": "array",
         "maxItems": 50,
-        "description": "Scheduled mood events. When omitted, the three built-in example events are used (Slept well / Had a nightmare / A small joy); pass [] explicitly to clear.",
+        "description": "Cron mood events; omitted uses 3 defaults (Slept well / Had a nightmare / A small joy), [] clears.",
         "items": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "id": { "type": "string", "description": "Optional stable id; auto-generated from name+cron when omitted, so hand-written entries don't need one." },
+            "id": { "type": "string", "description": "Optional; generated from name+cron when omitted." },
             "name": { "type": "string" },
             "text": { "type": "string" },
             "cron": { "type": "string", "description": "Five fields: minute hour weekday date month." },
-            "probability": { "type": "number", "minimum": 0, "maximum": 1, "description": "Chance the event fires at a matching minute (0..1)." },
+            "probability": { "type": "number", "minimum": 0, "maximum": 1, "description": "Hit chance at matching minutes (0..1)." },
             "cooldownDays": { "type": "number", "minimum": 0, "maximum": 30 },
-            "durationMinutes": { "type": "number", "minimum": 1, "maximum": 1440, "description": "Max lifetime in minutes (default 1440, one day). The effect ends at the next event roll if that comes sooner." },
+            "durationMinutes": { "type": "number", "minimum": 1, "maximum": 1440, "description": "Max lifetime 1..1440 (default 1440); ends at next roll if sooner." },
             "exclusiveGroup": { "type": "string" },
             "emotionDelta": {
               "type": "object",
               "additionalProperties": false,
-              "description": "One-shot additive changes applied on hit to the 7 non-calm emotions (each -1..1); calm is the remainder.",
+              "description": "One-shot changes to non-calm emotions, each −1..1; calm implicit.",
               "properties": {
                 "joy": { "type": "number", "minimum": -1, "maximum": 1 },
                 "sadness": { "type": "number", "minimum": -1, "maximum": 1 },
@@ -121,7 +121,7 @@
                 "contempt": { "type": "number", "minimum": -1, "maximum": 1 }
               }
             },
-            "sleepinessDelta": { "type": "number", "minimum": -100, "maximum": 100, "description": "One-shot sleepiness change applied on hit (-100..100, negative = more awake)." }
+            "sleepinessDelta": { "type": "number", "minimum": -100, "maximum": 100, "description": "One-shot change on hit; negative = more awake." }
           },
           "required": ["name", "text", "cron"]
         }
@@ -139,7 +139,24 @@
             "date": { "type": "string" },
             "start": { "type": "string" },
             "end": { "type": "string" },
-            "note": { "type": "string" }
+            "note": { "type": "string" },
+            "emotionTargets": {
+              "type": "object",
+              "additionalProperties": false,
+              "maxProperties": 3,
+              "description": "≤3 non-calm emotions → share 0..1, total ≤1; active-slot target.",
+              "properties": {
+                "joy": { "type": "number", "minimum": 0, "maximum": 1 },
+                "sadness": { "type": "number", "minimum": 0, "maximum": 1 },
+                "anger": { "type": "number", "minimum": 0, "maximum": 1 },
+                "fear": { "type": "number", "minimum": 0, "maximum": 1 },
+                "disgust": { "type": "number", "minimum": 0, "maximum": 1 },
+                "surprise": { "type": "number", "minimum": 0, "maximum": 1 },
+                "contempt": { "type": "number", "minimum": 0, "maximum": 1 }
+              }
+            },
+            "sleepinessTarget": { "type": "number", "minimum": 0, "maximum": 100, "description": "Active-slot target 0..100." },
+            "tauHours": { "type": "number", "minimum": 0.1, "maximum": 720, "description": "Approach time constant in hours (default 2)." }
           },
           "required": ["title", "start", "end"],
           "oneOf": [

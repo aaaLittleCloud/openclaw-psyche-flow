@@ -5,13 +5,11 @@ import { readFileSync } from 'node:fs';
 const manifest = JSON.parse(readFileSync(new URL('../openclaw.plugin.json', import.meta.url), 'utf8'));
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
-test('manifest: identity and package metadata agree, no stale description', () => {
+test('manifest: identity and package metadata agree', () => {
   assert.equal(manifest.id, 'psyche-flow');
   assert.equal(manifest.name, 'PsycheFlow');
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
   assert.match(pkg.description, /a daily schedule/);
-  assert.doesNotMatch(pkg.description, /classified schedule/);
-  assert.doesNotMatch(manifest.description, /classified schedule/);
 });
 
 test('manifest: tool contract lists exactly the eight registered tools', () => {
@@ -22,23 +20,18 @@ test('manifest: tool contract lists exactly the eight registered tools', () => {
   assert.deepEqual([...manifest.contracts.tools].sort(), expected.sort());
 });
 
-test('manifest: scheduleItems schema has no schedule type field', () => {
+test('manifest: scheduleItems schema fields', () => {
   const item = manifest.configSchema.properties.scheduleItems.items;
   assert.equal(item.additionalProperties, false);
   assert.deepEqual(Object.keys(item.properties).sort(),
-    ['date', 'end', 'id', 'note', 'start', 'title', 'weekday'].sort());
-  assert.ok(!item.required.includes('type'), 'type must not be required: the schedule type system was removed');
+    ['date', 'emotionTargets', 'end', 'id', 'note', 'sleepinessTarget', 'start', 'tauHours', 'title', 'weekday'].sort());
+  assert.ok(!item.required.includes('type'), 'type is not a schedule field');
   for (const field of ['title', 'start', 'end']) {
     assert.ok(item.required.includes(field), `${field} must remain required`);
   }
 });
 
-test('manifest: removed config fields are absent everywhere', () => {
-  const raw = JSON.stringify(manifest);
-  for (const gone of ['scheduleDrift', 'allowSharedSchedule', 'allowTemplateWrites', 'TYPE_LABELS',
-    'updateEnabled', 'debounceMinutes', 'timeoutMs', 'minConfidence', 'minTurns']) {
-    assert.ok(!raw.includes(gone), `manifest must not mention removed field ${gone}`);
-  }
+test('manifest: config schema exposes only the current fields', () => {
   assert.deepEqual(Object.keys(manifest.configSchema.properties.sleepinessCfg.properties), ['drainPerReplyChar']);
   assert.deepEqual(Object.keys(manifest.configSchema.properties.emotions.properties), ['categories']);
   const catProps = manifest.configSchema.properties.emotions.properties.categories.items.properties;

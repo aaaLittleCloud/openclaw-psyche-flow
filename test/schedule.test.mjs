@@ -31,7 +31,7 @@ test('validateEntry: weekday/date/start/end format errors all rejected', () => {
 });
 
 test('validateEntry: cross-midnight (start>end) valid for any entry, start=end always invalid', () => {
-  // start>end is now universally interpreted as "crosses midnight", no type needed.
+  // start>end means the entry crosses midnight.
   assert.equal(validateEntry({ title: 'x', weekday: 2, start: '22:00', end: '21:00' }).ok, true);
   const cross = validateEntry({ title: 'Sleep', weekday: 2, start: '23:30', end: '07:30' });
   assert.equal(cross.ok, true);
@@ -57,10 +57,10 @@ test('validateEntry: title/note/partial semantics (no schedule type)', () => {
   assert.equal(validateEntry([1]).ok, false);
 });
 
-test('validateEntry: a stale `type` key from old configs is ignored, not required', () => {
+test('validateEntry: unknown `type` key is ignored and stripped', () => {
   const withType = validateEntry({ title: 'Dinner', weekday: 2, start: '18:30', end: '19:00', type: 'work' });
   assert.equal(withType.ok, true);
-  assert.equal('type' in withType.entry, false, 'stale type stripped from the output');
+  assert.equal('type' in withType.entry, false);
   const without = validateEntry({ title: 'Dinner', weekday: 2, start: '18:30', end: '19:00' });
   assert.equal(without.ok, true, 'no type required');
 });
@@ -89,7 +89,7 @@ test('applySchedule: add generates uuid / update merges / remove deletes', () =>
   assert.equal(r2.items[0].start, '21:00');
   assert.equal(r2.items[0].end, '21:30');
 
-  // start>end is now valid (cross-midnight), so this update lands; an invalid HH:mm is rejected instead.
+  // start>end is valid (cross-midnight), so this update lands; an invalid HH:mm is rejected.
   const r3 = applySchedule(r2.items, 'update', [{ id, end: '25:00' }]);
   assert.equal(r3.changed, 0);
   assert.equal(r3.errors.length, 1);
@@ -247,7 +247,7 @@ test('validateEntry: date range — yesterday rejected, today and today+365 pass
   assert.match(beyond.error, /Date must be within today to one year ahead/);
 });
 
-test('validateEntry: opts.now omitted is backward compatible, weekday not range-limited, partial semantics unchanged', () => {
+test('validateEntry: opts.now omitted, weekday not range-limited', () => {
   assert.equal(validateEntry({ title: 'x', date: '1999-01-01', start: '09:00', end: '10:00', type: 'normal' }).ok, true);
   assert.equal(validateEntry({ title: 'x', weekday: 3, start: '09:00', end: '10:00', type: 'normal' }, false, { now: localNoon }).ok, true);
   assert.equal(validateEntry({ id: 'a', date: '1999-01-01' }, true, { now: localNoon }).ok, false);
@@ -256,8 +256,7 @@ test('validateEntry: opts.now omitted is backward compatible, weekday not range-
   assert.equal(validateEntry({ title: 'x', date: localDateStr(0), start: '09:00', end: '10:00', type: 'normal' }, false, { now: NaN }).ok, true);
 });
 
-test('legacy `type` keys from old configs are ignored by sanitizeScheduleItems', () => {
-  // Old persisted entries carried a type; they must still load, with the stale key stripped.
+test('sanitizeScheduleItems ignores and strips unknown `type` keys', () => {
   const out = sanitizeScheduleItems([
     { id: 'a', title: 'A', weekday: 2, start: '09:00', end: '10:00', type: 'work', note: '' },
     { id: 'b', title: 'B', weekday: 3, start: '22:00', end: '06:00', type: 'sleeping', note: '' },
@@ -266,7 +265,7 @@ test('legacy `type` keys from old configs are ignored by sanitizeScheduleItems',
   assert.equal('type' in out[0], false);
   assert.equal('type' in out[1], false);
   assert.equal(out[1].start, '22:00');
-  assert.equal(out[1].end, '06:00', 'stale type does not block cross-midnight entries');
+  assert.equal(out[1].end, '06:00');
 });
 
 test('formatItem: no type label for any schedule type', () => {
@@ -281,4 +280,23 @@ test('formatScheduleText: entries carry no type label', () => {
     'today', TUE_1803, TZ,
   );
   assert.equal(out, '[Today]\n- "Meeting" 18:30-19:00');
+});
+
+test('validateEntry: emotionTargets ≤3 and total ≤1', () => {
+  const entry = (emotionTargets) => ({ title: 'Mood', weekday: 2, start: '09:00', end: '10:00', emotionTargets });
+  const ok = validateEntry(entry({ joy: 0.5, anger: 0.5 }));
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.entry.emotionTargets, { joy: 0.5, anger: 0.5 });
+
+  const tooMany = validateEntry(entry({ joy: 0.1, sadness: 0.1, anger: 0.1, fear: 0.1 }));
+  assert.equal(tooMany.ok, false);
+  assert.match(tooMany.error, /at most 3 emotions/);
+
+  const tooBig = validateEntry(entry({ joy: 0.6, sadness: 0.5 }));
+  assert.equal(tooBig.ok, false);
+  assert.match(tooBig.error, /sum to at most 1/);
+
+  const badId = validateEntry(entry({ calm: 0.5 }));
+  assert.equal(badId.ok, false);
+  assert.match(badId.error, /non-calm id/);
 });

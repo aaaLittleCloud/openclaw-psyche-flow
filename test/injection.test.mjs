@@ -19,17 +19,17 @@ test('roundTime: rounds to minutes, invalid minutes → 5', () => {
 });
 
 test('sleepinessInstruction: 10-level soft-guidance boundaries', () => {
-  assert.match(sleepinessInstruction(95), /barely keep/);
+  assert.match(sleepinessInstruction(95), /barely awake/);
   assert.match(sleepinessInstruction(85), /very sleepy/);
   assert.match(sleepinessInstruction(75), /quite sleepy/);
   assert.match(sleepinessInstruction(65), /a bit sleepy/);
   assert.match(sleepinessInstruction(55), /slightly tired/);
-  assert.match(sleepinessInstruction(45), /normal state/);
-  assert.match(sleepinessInstruction(35), /feeling good/);
-  assert.match(sleepinessInstruction(25), /great shape/);
-  assert.match(sleepinessInstruction(15), /great spirits/);
-  assert.match(sleepinessInstruction(5), /full of energy/);
-  assert.match(sleepinessInstruction(NaN), /great shape/);
+  assert.match(sleepinessInstruction(45), /Energy: steady/);
+  assert.match(sleepinessInstruction(35), /sound natural and a bit lively/);
+  assert.match(sleepinessInstruction(25), /Energy: high/);
+  assert.match(sleepinessInstruction(15), /eager to chat/);
+  assert.match(sleepinessInstruction(5), /brisk and positive/);
+  assert.match(sleepinessInstruction(NaN), /Energy: high/);
 });
 
 test('buildInjection: block assembly and hard budget ≤ maxChars', () => {
@@ -67,12 +67,12 @@ test('renderInjection: full block for free time with no events or schedule', () 
   const out = renderInjection(state, [], TUE_1803, CFG);
   assert.match(out, /It is Tuesday 18:0\d/);
   assert.match(out, /free time/);
-  assert.match(out, /Mood: calm\./);
+  assert.match(out, /Mood \(state data\): calm\./);
   assert.doesNotMatch(out, /Calm \d+%/, 'no calm percentage when fully calm');
-  assert.match(out, /No more plans/);
-  assert.match(out, /Naturally embody the state above/);
+  assert.match(out, /nothing scheduled for the rest of today/);
+  assert.match(out, /Use the mood line and the energy cue/);
   assert.ok(clen(out) <= 1200);
-  assert.match(out, /mention 'system state'/);
+  assert.match(out, /say 'system state'/);
 });
 
 test('renderInjection: lists only the top three non-calm emotions, never a calm percentage', () => {
@@ -80,7 +80,7 @@ test('renderInjection: lists only the top three non-calm emotions, never a calm 
   state.updatedAt = TUE_1803; // no time delta, no decay
   state.emotions = { joy: 0.5, sadness: 0, anger: 0.2, calm: 0.2, fear: 0.1, disgust: 0, surprise: 0, contempt: 0 };
   const out = renderInjection(state, [], TUE_1803, CFG);
-  assert.match(out, /Mood: Joy 50% · Anger 20% · Fear 10%\./);
+  assert.match(out, /Mood \(state data\): Joy 50% · Anger 20% · Fear 10%\./);
   assert.doesNotMatch(out, /Calm \d+%/, 'calm percentage must not appear');
 });
 
@@ -95,7 +95,7 @@ test('renderInjection: in-progress schedule + effect + upcoming + budget always 
   ];
   const during = Date.UTC(2026, 11, 1, 10, 45, 0); // 18:45 CST, dinner in progress
   const out = renderInjection(state, items, during, CFG);
-  assert.match(out, /You are doing:/);
+  assert.match(out, /Activity \(data\):/);
   assert.match(out, /Dinner/);
   assert.match(out, /Today's state \(data\): Something small and pleasant happened today\./);
   assert.match(out, /Up next \(data\):/);

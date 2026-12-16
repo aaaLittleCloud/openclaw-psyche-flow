@@ -10,6 +10,9 @@
 import crypto from 'node:crypto';
 import { sanitizeInlineText } from './utils.js';
 
+/** Emotion share targets (0..1) applied while this schedule item is active; calm is never a target. */
+export type ScheduleEmotionTargets = Record<string, number>;
+
 export interface ScheduleItem {
   id: string;
   title: string;
@@ -18,6 +21,12 @@ export interface ScheduleItem {
   start: string;
   end: string;
   note: string;
+  /** Per-emotion target share (0..1, at most 3 non-calm ids) approached exponentially within the slot. */
+  emotionTargets?: ScheduleEmotionTargets;
+  /** Sleepiness target (0..100) approached within the slot; absent = no sleepiness target. */
+  sleepinessTarget?: number;
+  /** Approach time constant in hours (0.1..720, default 2). */
+  tauHours?: number;
 }
 
 const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -210,6 +219,41 @@ export function validateEntry(entry: unknown, partial = false, opts: ValidateEnt
     if ([...s].length > 200) problems.push('Note must be at most 200 characters');
     else result.note = s;
   } else if (!partial) result.note = '';
+
+  // Emotion targets: object of non-calm emotion id → target share (0..1), at most 3 entries.
+  if (has('emotionTargets')) {
+    const raw = e.emotionTargets;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      problems.push('emotionTargets must be an object');
+    } else {
+      const targets: ScheduleEmotionTargets = {};
+      const NON_CALM = ['joy', 'sadness', 'anger', 'fear', 'disgust', 'surprise', 'contempt'];
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        const n = Number(v);
+        if (!NON_CALM.includes(k) || !Number.isFinite(n) || n < 0 || n > 1) {
+          problems.push(`emotionTargets.${k} must be a non-calm id with a share in 0..1`);
+          continue;
+        }
+        targets[k] = Math.round(n * 100) / 100;
+      }
+      if (Object.keys(targets).length > 3) problems.push('emotionTargets may contain at most 3 emotions');
+      else {
+        const targetSum = Object.values(targets).reduce((a, b) => a + b, 0);
+        if (targetSum > 1) problems.push('emotionTargets shares must sum to at most 1');
+        else result.emotionTargets = targets;
+      }
+    }
+  }
+  if (has('sleepinessTarget')) {
+    const n = Number(e.sleepinessTarget);
+    if (!Number.isFinite(n) || n < 0 || n > 100) problems.push('sleepinessTarget must be in 0..100');
+    else result.sleepinessTarget = Math.round(n * 100) / 100;
+  }
+  if (has('tauHours')) {
+    const n = Number(e.tauHours);
+    if (!Number.isFinite(n) || n < 0.1 || n > 720) problems.push('tauHours must be in 0.1..720');
+    else result.tauHours = Math.round(n * 100) / 100;
+  }
 
   if (result.start !== undefined && result.end !== undefined) {
     if (result.start === result.end) problems.push('start and end cannot be the same');

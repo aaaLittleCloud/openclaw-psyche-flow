@@ -99,9 +99,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     }
   }
 
-  // randomEvents: explicit undefined (absent) → sanitized default; explicit array → sanitize.
-  // Sanitizing the defaults too keeps them self-consistent (no exclusive-group cron conflict) and
-  // symmetric with the explicit path, instead of trusting a raw deepClone.
+  // randomEvents: an absent value uses the sanitized defaults; an explicit array is sanitized as given.
   const randomEvents: RandomEvent[] = Array.isArray(r.randomEvents)
     ? sanitizeEvents(ensureEventIds(r.randomEvents))
     : sanitizeEvents(DEFAULTS.randomEvents);

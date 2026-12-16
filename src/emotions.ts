@@ -7,7 +7,7 @@
  * All pure functions: time is always a millisecond timestamp, never throws.
  */
 
-import { clamp, num } from './utils.js';
+import { num } from './utils.js';
 import { EMOTION_NAMES } from './prompts.js';
 
 /** The 8 emotion ids (fixed order). */
@@ -126,25 +126,6 @@ export function normalizeEmotions(values: unknown): EmotionMap {
   const out = {} as Record<EmotionId, number>;
   for (const id of EMOTION_IDS) out[id] = raw[id] / sum;
   return out;
-}
-
-/**
- * Psychology growth model: each non-calm emotion grows toward saturation at an agent-reported hourly rate.
- * p ← p + rate·(1 − p)·Δt — fast when the emotion is low (activating away from calm), slow as it
- * approaches 1 (saturation). calm has no growth parameter (it is the remainder) and only shrinks as
- * non-calm emotions grow. Output is renormalized so the 8 values still sum to 1. Pure, never throws.
- */
-export function applyEmotionGrowth(values: unknown, growth: unknown, dtHours: unknown): EmotionMap {
-  const base = normalizeEmotions(values);
-  const g = (growth && typeof growth === 'object' && !Array.isArray(growth)) ? growth as Record<string, unknown> : {};
-  const dt = Number.isFinite(dtHours as number) ? Math.max(0, Number(dtHours)) : 0;
-  const out: Record<EmotionId, number> = {} as Record<EmotionId, number>;
-  for (const id of EMOTION_IDS) {
-    if (id === 'calm') { out[id] = base[id]; continue; }
-    const rate = clamp(Number(g[id]), 0, 1);
-    out[id] = base[id] + rate * (1 - base[id]) * dt;
-  }
-  return normalizeEmotions(out);
 }
 
 /**

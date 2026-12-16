@@ -68,7 +68,7 @@ export class AgentStateStore {
       this.log.warn(`state lookup failed; using defaults: ${error instanceof Error ? error.message : String(error)}`);
       state = defaultAgentState(agentId, this.getTemplate?.());
     }
-    // Symmetric with set: backfill agentId (legacy data may miss/empty it) so the read state is self-consistent.
+    // Backfill agentId so the read state is self-consistent with its store key.
     if (!state.agentId) state.agentId = agentId;
     this.cachePut(key, state);
     return state;
