@@ -146,7 +146,7 @@ export default definePluginEntry({
         };
         const decision = authorizeInjection(agentCtx, config);
         if (!decision.allowed || !decision.agentId) {
-          log.warn(`before_prompt_build: injection not authorized for session ${ctx.sessionKey ?? "unknown"}`);
+          // Fail-closed by design (unlisted agent or internal turn): reject silently, no log.
           return;
         }
 
@@ -203,7 +203,7 @@ export default definePluginEntry({
         };
         const decision = authorizeInjection(agentCtx, config);
         if (!decision.allowed || !decision.agentId) {
-          log.warn(`agent_end: injection not authorized for session ${ctx.sessionKey ?? "unknown"}`);
+          // Fail-closed by design (unlisted agent or internal turn): reject silently, no log.
           return;
         }
 

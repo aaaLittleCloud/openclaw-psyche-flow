@@ -62,6 +62,18 @@ test('advanceAgentState: without a schedule target, emotions decay over time (ca
   assert.ok(Math.abs(Object.values(out.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-6);
 });
 
+test('advanceAgentState: a near-tie is sharpened once on the persisted state', () => {
+  const s = baseState();
+  s.emotions = normalizeEmotions({ joy: 0.4, anger: 0.38, calm: 0.22 });
+  const out = advanceAgentState(s, cfg, s.updatedAt); // no elapsed time → pure sharpening check
+  const a = out.emotions.joy;
+  const b = out.emotions.anger;
+  assert.ok(a / b >= 1.2 - 1e-9, `top-two ratio should reach 1.2, got ${a / b}`);
+  assert.ok(a > b);
+  assert.ok(Math.abs(Object.values(out.emotions).reduce((x, y) => x + y, 0) - 1) < 1e-6);
+  assert.equal(s.emotions.anger, 0.38, 'input state not mutated');
+});
+
 test('advanceAgentState: sleepiness holds outside slots, follows schedule rate inside', () => {
   // No schedule → sleepiness holds steady regardless of the clock window.
   const s = baseState();

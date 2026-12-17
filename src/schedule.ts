@@ -3,12 +3,14 @@
  *
  * Entries: weekday(1..7) and date(YYYY-MM-DD) are mutually exclusive; start/end use HH:mm.
  * start<end within a day; start>end means the entry crosses midnight (the end is treated as the next
- * day). Entries are routine context; the model judges emotion and sleepiness from the conversation.
+ * day). Entries are routine context: while active they drive emotion targets and the signed sleepiness
+ * rate; those time-driven changes are settled on read from the stored timestamps.
  * Times are always millisecond timestamps; an invalid timezone falls back to the system timezone
  * (implemented via Intl.DateTimeFormat).
  */
 import crypto from 'node:crypto';
 import { sanitizeInlineText } from './utils.js';
+import { DELTA_IDS } from './emotions.js';
 
 /** Emotion share targets (0..1) applied while this schedule item is active; calm is never a target. */
 export type ScheduleEmotionTargets = Record<string, number>;
@@ -233,10 +235,9 @@ export function validateEntry(entry: unknown, partial = false, opts: ValidateEnt
       problems.push('emotionTargets must be an object');
     } else {
       const targets: ScheduleEmotionTargets = {};
-      const NON_CALM = ['joy', 'sadness', 'anger', 'fear', 'disgust', 'surprise', 'contempt'];
       for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
         const n = Number(v);
-        if (!NON_CALM.includes(k) || !Number.isFinite(n) || n < 0 || n > 1) {
+        if (!(DELTA_IDS as readonly string[]).includes(k) || !Number.isFinite(n) || n < 0 || n > 1) {
           problems.push(`emotionTargets.${k} must be a non-calm id with a share in 0..1`);
           continue;
         }

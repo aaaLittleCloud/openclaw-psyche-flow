@@ -5,7 +5,8 @@
  *  ① schedule rate — while a schedule slot is active, its signed sleepinessRate drives sleepiness toward
  *     one of the two limits: positive → 100, negative → 0, zero holds. The approach is exponential, so a
  *     limit is neared smoothly and never overshot; outside a slot sleepiness holds.
- *  ② reply drain — replies add sleepiness per character (sleepinessCfg.drainPerReplyChar).
+ *  ② reply fatigue ("drain") — replies ADD sleepiness per character (sleepinessCfg.drainPerReplyChar);
+ *     "drain" means energy drain, so it raises the sleepiness value and never lowers it.
  * The model can never write sleepiness directly. Pure functions, never throw; values have 2 decimals
  * at the display boundary, full double precision in between.
  */
@@ -48,7 +49,7 @@ export function advanceSleepiness(current: unknown, rate: unknown, dtHours: unkn
   return clamp(limit + (v - limit) * Math.exp(-Math.abs(r) * dt), 0, 100);
 }
 
-/** Reply drain: sleepiness += textLength·drainPerReplyChar, clamp 0..100. Full double precision. */
+/** Reply fatigue ("drain"): sleepiness += textLength·drainPerReplyChar (energy drain → more sleepiness), clamped 0..100. Full double precision. */
 export function drainForReply(state: SleepinessStateLike, cfg: unknown, textLength: unknown): number {
   const c = sanitizeSleepinessCfg(cfg);
   const st = (state && typeof state === 'object' && !Array.isArray(state)) ? state as Record<string, unknown> : {};

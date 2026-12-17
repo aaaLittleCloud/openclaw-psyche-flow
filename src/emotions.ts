@@ -7,7 +7,7 @@
  * All pure functions: time is always a millisecond timestamp, never throws.
  */
 
-import { num } from './utils.js';
+import { num, laterTimestamp } from './utils.js';
 import { EMOTION_NAMES } from './prompts.js';
 
 /** The 8 emotion ids (fixed order). */
@@ -169,8 +169,8 @@ export function advanceEmotions(
   }
   out.calm = Math.max(0, 1 - nonCalmSum);
   // Monotonic clock: on clock rollback (to < from) keep the later `from`, consistent with
-  // advanceSleepiness (sleepinessAt = to > from ? to : from); never regress updatedAt backwards.
-  return { values: normalizeEmotions(out), updatedAt: to > from ? to : from };
+  // the sleepiness clock; never regress updatedAt backwards.
+  return { values: normalizeEmotions(out), updatedAt: laterTimestamp(to, from) };
 }
 
 export interface TopEmotion {

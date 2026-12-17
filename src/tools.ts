@@ -4,15 +4,19 @@
  * Each tool's execute returns { content:[{type:'text',text}], details }; any exception is converted
  * into a textual error rather than being thrown.
  * The agent identity is re-checked against the whitelist (fail-closed); agent state is read/written via the store.
+ *
+ * updatedAt is the emotion-decay clock: only writes that actually change emotions (psyche_feel,
+ * event hits) advance it. Edits that leave emotions untouched deliberately keep it, so accumulated
+ * decay is settled on the next advance rather than silently discarded.
  */
 import crypto from 'node:crypto';
-import { clamp } from './utils.js';
+import { clamp, laterTimestamp } from './utils.js';
 import { applySchedule, formatScheduleText, validateEntry } from './schedule.js';
 import {
   sanitizeEvents, validateEventGroups, parseCron, RESERVED_EVENT_IDS, sanitizeEmotionDelta, type RandomEvent,
 } from './events.js';
 import { INJECTION_LIMITS, resolveConfig, type ResolvedConfig } from './config.js';
-import { applyMoodDeltas, displayShares } from './mood-math.js';
+import { applyMoodDeltas, displayShares, sharpenEmotions } from './mood-math.js';
 import { advanceEmotionState } from './advance.js';
 import { currentActivity } from './schedule.js';
 import { defaultAgentState, resolveAgentState } from './state.js';
@@ -304,9 +308,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           if (v.error) return fail(v.error);
           const result = applySchedule(s.scheduleItems, action, v.cleaned);
           s.scheduleItems = result.items;
-          // Do NOT touch updatedAt: it is the emotion-decay clock (advanced only by advanceEmotions).
-          // A schedule edit does not change emotions, so resetting it here would swallow the decay
-          // accumulated since the last advance without ever applying it.
+          // Schedule edits leave emotions untouched, so updatedAt stays (see module note).
           const problems2 = result.errors.length > 0 ? `; ${result.errors.join('; ')}` : '';
           return ok(`Wrote this agent's schedule: ${result.changed} changed${problems2}`);
         });
@@ -492,9 +494,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           }
 
           agent.randomEvents = items;
-          // Do NOT touch updatedAt: it is the emotion-decay clock (advanced only by advanceEmotions).
-          // An event-list edit does not change emotions, so resetting it here would swallow the decay
-          // accumulated since the last advance without ever applying it.
+          // Event-list edits leave emotions untouched, so updatedAt stays (see module note).
 
           const verb = action === 'add' ? 'Added' : action === 'update' ? 'Updated' : 'Removed';
           const lines: string[] = [];
@@ -638,8 +638,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           }
           const templateOnlyNote = 'initialSleepiness' in filtered ? 'initialSleepiness only applies to scope=template; ignored' : '';
           if ('voiceOutput' in filtered) { st.voiceOutput = next.voiceOutput; changed.push('voiceOutput'); }
-          // updatedAt is the emotion-decay clock; config edits leave it unchanged so the next advance
-          // settles the distribution from the real last instant.
+          // Config edits leave emotions untouched, so updatedAt stays (see module note).
           return ok(`Updated this agent's config: ${changed.join(', ')}${ignored.length > 0 ? `; ignored unknown keys: ${ignored.join(', ')}` : ''}${templateOnlyNote !== '' ? `; ${templateOnlyNote}` : ''}`);
         });
       } catch (error) {
@@ -734,8 +733,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
             delete st.randomEventsEnabled;
             delete st.voiceOutput;
           }
-          // Do NOT touch updatedAt for sleepiness/schedule/events/config: it is the emotion-decay clock,
-          // and those scopes leave emotions untouched. Resetting it here would swallow accumulated decay.
+          // Only the emotions scope resets updatedAt above; the other scopes leave it (see module note).
           await store.set(agentId, st);
           return ok(`Reset this agent's ${label[scope]} to template initial values.`);
         });
@@ -749,7 +747,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   const feel: AnyTool = {
     name: 'psyche_feel',
     description:
-      "Report a real instant mood change. Call in the same turn as the change, alongside other tools. deltas: only changed non-calm emotions (≤3 keys, −1..1, + = stronger); calm implicit. Small changes are nudged, large ones compressed; applied now. Sleepiness is never set here.",
+      "Report a real instant mood change. Call in the same turn as the change, alongside other tools. deltas: only changed non-calm emotions (≤3 keys, −1..1, + = stronger); calm implicit. Small changes are nudged, large ones compressed; applied now. When one emotion rises, ease its opposite too (more joy, less anger or sadness) — the ≤3 keys can cover both sides. Sleepiness is never set here.",
     parameters: {
       type: 'object',
       properties: {
@@ -798,9 +796,12 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
             st.updatedAt, now,
           );
           const result = applyMoodDeltas(settled, deltas, 3);
-          st.emotions = result.values;
-          st.updatedAt = now > Number(st.updatedAt) ? now : Number(st.updatedAt);
-          const shown = displayShares(result.values);
+          // One-shot contrast update after the reported deltas, so the persisted state and every
+          // later view agree and a near-tie never survives a psyche_feel write.
+          const sharpened = sharpenEmotions(result.values);
+          st.emotions = sharpened;
+          st.updatedAt = laterTimestamp(now, st.updatedAt);
+          const shown = displayShares(sharpened);
           const parts = Object.entries(shown)
             .filter(([k, v]) => k !== 'calm' && Number(v) !== 0)
             .map(([k, v]) => `${k} ${Math.round(Number(v) * 100)}%`);

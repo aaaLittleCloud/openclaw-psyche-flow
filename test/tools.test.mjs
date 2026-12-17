@@ -350,7 +350,7 @@ test('psyche_config_query reports the current state model', async () => {
   assert.doesNotMatch(text, /debounce|minTurns|inference timeout|reported rate/);
   assert.match(text, /psyche_feel/);
   assert.match(text, /schedule/i);
-  assert.match(text, /injection mode lean \(800 chars/);
+  assert.match(text, /injection mode lean \(1200 chars/);
 });
 
 test("configSet scope=agent partial patch does not overwrite the agent's custom categories (P0-5)", async () => {
@@ -412,6 +412,25 @@ test('eventSet add keeps an explicit id (P1-4)', async () => {
   assert.equal(evs.length, 1);
   assert.equal(evs[0].id, 'my-custom-id', 'explicit id should be kept, not overwritten by a UUID');
   assert.match(res.content[0].text, /my-custom-id/, 'summary should show the event id');
+});
+
+test('psyche_feel: a reported near-tie is sharpened once in the persisted state', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store, mem } = makeStore(cfg);
+  const s = defaultAgentState('main', cfg);
+  s.emotions = { joy: 0.2, sadness: 0.2, anger: 0, calm: 0.6, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
+  s.updatedAt = Date.now();
+  await store.set('main', s);
+  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
+  const feel = tools.find((t) => t.name === 'psyche_feel');
+  // tanh(1.4·0.17) ≈ 0.234 → anger 0.234 vs joy/sadness 0.20 → r ≈ 1.17, inside the cap-free zone.
+  const res = await feel.execute('c1', { deltas: { anger: 0.17 } });
+  assert.equal(res.details.ok, true);
+  const st = mem.get('agent:main');
+  const values = [st.emotions.joy, st.emotions.anger].sort((a, b) => b - a);
+  assert.ok(values[0] / values[1] >= 1.2 - 1e-9, `top-two ratio should be ≥1.2, got ${values[0] / values[1]}`);
+  assert.ok(Math.abs(Object.values(st.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-9);
+  assert.match(res.content[0].text, /ease its opposite|Recorded your inner state/);
 });
 
 test('AgentStateStore.set: concurrent writes land in order, slow write does not overwrite fast write (P1-3)', async () => {

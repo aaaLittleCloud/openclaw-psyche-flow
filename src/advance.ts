@@ -9,13 +9,14 @@
  * Random events then roll (one-shot deltas) and active effects expire. All functions are pure.
  */
 import { advanceEmotions } from './emotions.js';
-import { approachEmotions, mergeEmotionRegimes } from './mood-math.js';
+import { approachEmotions, mergeEmotionRegimes, sharpenEmotions } from './mood-math.js';
 import { advanceSleepiness } from './energy.js';
 import { currentActivity } from './schedule.js';
 import { rollDailyEvents, expireEvents } from './events.js';
 import { resolveAgentState } from './state.js';
 import type { AgentState } from './types.js';
 import type { ResolvedConfig } from './config.js';
+import { laterTimestamp } from './utils.js';
 
 /**
  * Advance emotion shares with per-emotion regimes: targeted emotions approach their scheduled
@@ -34,9 +35,12 @@ export function advanceEmotionState(
     ? slotTargets as Record<string, number> : null;
   const dtHours = now > Number(updatedAt) ? (now - Number(updatedAt)) / 3600e3 : 0;
   const decayed = advanceEmotions(categories, emotions, updatedAt, now).values;
-  if (!targets || Object.keys(targets).length === 0) return decayed;
-  const approached = approachEmotions(emotions, targets, dtHours, tauHours);
-  return mergeEmotionRegimes(approached, decayed, targets);
+  const settled = (!targets || Object.keys(targets).length === 0)
+    ? decayed
+    : mergeEmotionRegimes(approachEmotions(emotions, targets, dtHours, tauHours), decayed, targets);
+  // One-shot contrast update: sharpen a near-tie here at the shared advancement point so every
+  // caller (hooks and views) sees a settled distribution, never a raw tie.
+  return sharpenEmotions(settled);
 }
 
 /**
@@ -72,9 +76,9 @@ export function advanceAgentState(
   let next: AgentState = {
     ...state,
     emotions,
-    updatedAt: now > Number(state.updatedAt) ? now : Number(state.updatedAt),
+    updatedAt: laterTimestamp(now, state.updatedAt),
     sleepiness,
-    sleepinessAt: now > state.sleepinessAt ? now : state.sleepinessAt,
+    sleepinessAt: laterTimestamp(now, state.sleepinessAt),
   };
 
   next = rollDailyEvents(
@@ -84,5 +88,9 @@ export function advanceAgentState(
     resolved.timezone,
   );
   next = expireEvents(next, now);
-  return next;
+  // Events apply their deltas after the time advance; sharpen once more so a near-tie introduced by
+  // an event never reaches storage or any view. Idempotent once the distribution is already split —
+  // the second call also finishes the rare case where the exponent cap leaves a very close tie only
+  // partially separated after the first call.
+  return { ...next, emotions: sharpenEmotions(next.emotions) };
 }

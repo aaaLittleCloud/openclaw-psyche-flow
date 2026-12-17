@@ -58,13 +58,13 @@ interface InjectionParts {
 }
 
 /**
- * Assemble the injection within `maxChars` (internal clamp 200..4000; live callers pass a tier limit).
+ * Assemble the injection within `maxChars` (internal clamp 200..6000; live callers pass a tier limit).
  * The guard is the safety boundary and is never truncated: if it cannot fit, fail closed with an empty
  * block (the caller logs an error). Otherwise shrink the lowest-priority non-empty block by the exact
  * overflow until it fits. No pre-allocation, no final hard cut.
  */
 export function buildInjection(p: InjectionParts): string {
-  const maxChars = Number.isFinite(p.maxChars) ? clamp(Math.floor(p.maxChars), 200, 4000) : 1200;
+  const maxChars = Number.isFinite(p.maxChars) ? clamp(Math.floor(p.maxChars), 200, 6000) : 1200;
   // Fail closed: never cut the guard. If even it cannot fit, inject nothing.
   if (clen(p.guardText) > maxChars) return '';
   // index: 0 guard · 1 context · 2 mood · 3 events · 4 schedule · 5 instruction
@@ -110,8 +110,9 @@ export function renderInjection(
     resolved.emotionCategories, state.emotions, slot?.emotionTargets ?? null, slot?.tauHours ?? 2,
     state.updatedAt, to,
   );
-  // Sleepiness is advanced by advanceAgentState before renderInjection in the live path; here it is
-  // advanced to `to` by the active slot's rate (mirroring advance.ts), else held.
+  // Sleepiness is settled to `to` by the active slot's rate (mirroring advance.ts), else held. In
+  // the live hook path advanceAgentState has already anchored sleepinessAt to now, so dt = 0 here
+  // and this is a no-op — no double advance. Standalone callers still get the settling.
   let sleepiness = state.sleepiness;
   if (slot) {
     const dtHours = to > state.sleepinessAt ? (to - state.sleepinessAt) / 3600e3 : 0;
@@ -127,8 +128,9 @@ export function renderInjection(
   const catNames: Record<string, string> = Object.fromEntries(
     resolved.emotionCategories.map((c) => [c.id, c.name]),
   );
-  // Top three non-calm emotions only; zero-percent emotions and calm percentages are dropped.
-  const top = topEmotions(grown, 3, catNames, ['calm']).filter((e) => e.percent > 0);
+  // Top non-calm emotions at ≥5% only — weak residual/emotions below the display floor are dropped,
+  // so long decay tails never show as noise; calm percentages are never shown.
+  const top = topEmotions(grown, 3, catNames, ['calm']).filter((e) => e.percent >= 5);
   const moodText = top.length > 0
     ? `${label.mood} ${top.map((e) => `${e.name} ${e.percent}%`).join(' · ')}.`
     : `${label.mood} calm.`;

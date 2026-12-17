@@ -152,6 +152,48 @@ export function applyMoodDeltas(
   return { values: normalizeShares(out), applied: accepted.length, ignored };
 }
 
+/** Contrast threshold, exponent cap and FP tolerance for the one-shot sharpening update. */
+export const SHARPEN_RATIO = 1.2;
+export const SHARPEN_MAX_GAMMA = 5;
+const SHARPEN_EPS = 1e-9;
+
+/**
+ * One-shot contrast sharpening of the non-calm distribution. If the two largest non-calm shares
+ * are closer than SHARPEN_RATIO (a near-tie), apply ONE power law w_i^γ to every non-calm share
+ * and renormalize to the original non-calm total; calm is the remainder and never changes.
+ *
+ * γ = min(SHARPEN_MAX_GAMMA, ln(RATIO)/ln(r)) with r = w1/w2 ≥ 1. The power law is monotone, so
+ * ordering is preserved (the leader stays the leader) and the top-two ratio rises toward RATIO —
+ * one application is enough whenever γ is not capped. When γ caps (very close r) or r = 1, the top
+ * two may stay tied: no monotone map can separate mathematically equal values, so the tie is kept
+ * by design (smaller non-calm shares are still suppressed).
+ *
+ * Full double precision; never mutates the input; deterministic. Applied at state-write time, not
+ * at display time, so every view (injection, /psyche, verbose) reads the same distribution.
+ */
+export function sharpenEmotions(values: unknown): Record<string, number> {
+  const base = normalizeShares(values);
+  const active = DELTA_IDS
+    .map((id) => ({ id, w: base[id] ?? 0 }))
+    .filter((x) => x.w > 0)
+    .sort((a, b) => b.w - a.w || DELTA_IDS.indexOf(a.id) - DELTA_IDS.indexOf(b.id));
+  if (active.length < 2) return base;
+  const r = active[0].w / active[1].w;
+  // Tolerance keeps a distribution already sharpened to ~RATIO from re-triggering on FP noise.
+  if (!Number.isFinite(r) || r >= SHARPEN_RATIO - SHARPEN_EPS) return base;
+
+  const gamma = Math.min(SHARPEN_MAX_GAMMA, Math.log(SHARPEN_RATIO) / Math.log(r));
+  const sumBefore = active.reduce((s, x) => s + x.w, 0);
+  const powered = active.map((x) => Math.pow(x.w, gamma));
+  const powerSum = powered.reduce((s, p) => s + p, 0);
+  if (!(powerSum > 0)) return base;
+
+  const out: Record<string, number> = { ...base };
+  active.forEach((x, i) => { out[x.id] = sumBefore * (powered[i] / powerSum); });
+  out.calm = clamp(1 - sumBefore, 0, 1);
+  return normalizeShares(out);
+}
+
 /**
  * Exponential approach of one share toward a target over dt hours:
  *   p ← target + (p − target)·exp(−dt/τ)

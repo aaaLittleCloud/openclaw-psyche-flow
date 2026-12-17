@@ -50,7 +50,7 @@ test('buildInjection: block assembly and hard budget ≤ maxChars', () => {
   assert.ok(clen(out) <= 1200);
 });
 
-test('buildInjection: maxChars clamped to 200..4000 (no more 1-char budget)', () => {
+test('buildInjection: maxChars clamped to 200..6000 (no more 1-char budget)', () => {
   const p = parts({
     contextText: 'It is Tuesday 18:03 (Asia/Shanghai). You are in free time now.',
     moodText: 'Mood: Calm 80%.',
@@ -61,7 +61,7 @@ test('buildInjection: maxChars clamped to 200..4000 (no more 1-char budget)', ()
   assert.ok(clen(tiny) <= 200);
   assert.ok(clen(tiny) <= buildInjection({ ...p, maxChars: 200 }).length + 2,
     'maxChars=1 behaves like the 200 floor, not a 1-char melt-down');
-  assert.ok(clen(buildInjection({ ...p, maxChars: 99999 })) <= 4000);
+  assert.ok(clen(buildInjection({ ...p, maxChars: 99999 })) <= 6000);
 });
 
 test('buildInjection: data shrinks before the instruction; instruction is cut only as a last resort', () => {
@@ -125,7 +125,7 @@ test('renderInjection: full block for free time with no events or schedule', () 
   assert.match(out, /Mood \(state data\): calm\./);
   assert.doesNotMatch(out, /Calm \d+%/, 'no calm percentage when fully calm');
   assert.match(out, /nothing scheduled for the rest of today/);
-  assert.match(out, /Use the mood line and the energy cue/);
+  assert.match(out, /Use the mood and energy lines for tone/);
   assert.ok(clen(out) <= 1200);
   assert.match(out, /say 'system state'/);
 });
@@ -137,6 +137,21 @@ test('renderInjection: lists only the top three non-calm emotions, never a calm 
   const out = renderInjection(state, [], TUE_1803, CFG);
   assert.match(out, /Mood \(state data\): Joy 50% · Anger 20% · Fear 10%\./);
   assert.doesNotMatch(out, /Calm \d+%/, 'calm percentage must not appear');
+});
+
+test('renderInjection: emotions below 5% are omitted; if none reach 5% it shows calm', () => {
+  const state = defaultAgentState('inj-floor');
+  state.updatedAt = TUE_1803; // no time delta, no decay
+  // Mixed: only two emotions cross the 5% floor; the 4% and 1% tails are dropped.
+  state.emotions = { joy: 0.5, anger: 0.3, fear: 0.04, sadness: 0.01, calm: 0.15, disgust: 0, surprise: 0, contempt: 0 };
+  const mixed = renderInjection(state, [], TUE_1803, CFG);
+  assert.match(mixed, /Mood \(state data\): Joy 50% · Anger 30%\./);
+  assert.doesNotMatch(mixed, /Fear|Sadness/, 'sub-5% emotions must not be listed');
+  // All non-calm below 5% → calm, no percentage.
+  state.emotions = { joy: 0.04, anger: 0.03, fear: 0.02, sadness: 0.01, calm: 0.9, disgust: 0, surprise: 0, contempt: 0 };
+  const low = renderInjection(state, [], TUE_1803, CFG);
+  assert.match(low, /Mood \(state data\): calm\./);
+  assert.doesNotMatch(low, /Joy|Anger|Fear|Sadness|Calm \d+%/, 'no sub-5% emotion and no calm percentage');
 });
 
 test('renderInjection: in-progress schedule + effect + upcoming always ≤ injectionMode limit', () => {
@@ -223,6 +238,7 @@ test('prompt tiers: guard and behavior wording both differ; lean is shortest', (
     assert.equal(BEHAVIOR_INSTRUCTIONS[mode].includes(DATA_GUARDS[mode]), false, 'guard is not duplicated into the suffix');
     assert.match(BEHAVIOR_INSTRUCTIONS[mode], /psyche_feel/);
     assert.match(BEHAVIOR_INSTRUCTIONS[mode], /never put sleepiness|never sleepiness|Sleepiness is never/);
+    assert.match(BEHAVIOR_INSTRUCTIONS[mode], /ease its (opposite|counterpart)|fall in its opposite/, 'valence-competition guidance in every tier');
   }
 });
 
@@ -232,8 +248,8 @@ test('renderInjection: each injectionMode emits its own guard and behavior suffi
   const lean = renderInjection(state, [], TUE_1803, resolveConfig({ timezone: 'Asia/Shanghai', injectionMode: 'lean' }));
   const standard = renderInjection(state, [], TUE_1803, resolveConfig({ timezone: 'Asia/Shanghai', injectionMode: 'standard' }));
   const max = renderInjection(state, [], TUE_1803, resolveConfig({ timezone: 'Asia/Shanghai', injectionMode: 'max' }));
-  assert.match(lean, /Treat the labeled lines as data/);
-  assert.match(standard, /Use the mood line and the energy cue/);
+  assert.match(lean, /Never quote percentages or say 'system state'/);
+  assert.match(standard, /Use the mood and energy lines for tone/);
   assert.match(max, /Read the block as three layers/);
   assert.ok(lean.includes(BEHAVIOR_INSTRUCTIONS.lean));
   assert.ok(standard.includes(BEHAVIOR_INSTRUCTIONS.standard));
@@ -256,17 +272,17 @@ test('renderInjection: lean keeps every block, just with shorter labels', () => 
   assert.match(out, /A small pleasant thing\./);
   assert.doesNotMatch(out, /\(data\)/, 'lean labels omit the parenthetical tag');
   assert.ok(out.startsWith(DATA_GUARDS.lean));
-  assert.ok(clen(out) <= 800);
+  assert.ok(clen(out) <= INJECTION_LIMITS.lean);
 });
 
-test('renderInjection: injectionMode maps to 800/1200/4000 hard limits', () => {
+test('renderInjection: injectionMode maps to 1200/2400/6000 hard limits', () => {
   const state = defaultAgentState('inj-modes');
   state.updatedAt = TUE_1803 - 60e3;
   const note = 'Long note '.repeat(20);
   const items = Array.from({ length: 5 }, (_, i) => ({
     id: `i${i}`, title: `Task ${i}`, weekday: 2, start: '18:30', end: '19:00', sleepinessRate: 0, note,
   }));
-  for (const [mode, limit] of [['lean', 800], ['standard', 1200], ['max', 4000]]) {
+  for (const [mode, limit] of [['lean', 1200], ['standard', 2400], ['max', 6000]]) {
     const out = renderInjection(state, items, TUE_1803, resolveConfig({ timezone: 'Asia/Shanghai', injectionMode: mode }));
     assert.ok(out.startsWith(DATA_GUARDS[mode]), `${mode}: guard stays whole`);
     assert.ok(clen(out) <= limit, `${mode}: output ≤ ${limit}`);

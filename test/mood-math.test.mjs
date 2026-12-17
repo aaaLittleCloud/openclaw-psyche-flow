@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   round2, dampedDelta, applyMoodDeltas, approachShare, approachEmotions, mergeEmotionRegimes,
-  pickEmotionTargets, normalizeShares, displayShares,
+  pickEmotionTargets, normalizeShares, displayShares, sharpenEmotions, SHARPEN_RATIO, SHARPEN_MAX_GAMMA,
 } from '../src/mood-math.ts';
 
 const calm1 = {
@@ -197,6 +197,35 @@ test('normalizeShares: projects an over-full non-calm vector onto the simplex', 
   near(sum1(mixed), 1, 1e-9);
   assert.ok(mixed.joy > mixed.sadness && mixed.sadness > mixed.anger);
   assert.ok(Object.values(mixed).every((v) => v >= 0));
+});
+
+test('sharpenEmotions: a near-tie is separated once to ratio RATIO, order and calm preserved', () => {
+  const start = { ...calm1, joy: 0.35, sadness: 0.33, anger: 0.32, fear: 0, calm: 0 };
+  const out = sharpenEmotions(start);
+  const [first, second, third] = ['joy', 'sadness', 'anger'].map((id) => out[id]);
+  assert.ok(first > second && second > third, 'power law keeps the ranking');
+  near(first / second, SHARPEN_RATIO, 1e-9);
+  near(sum1(out), 1, 1e-12);
+  near(out.calm, start.calm, 1e-12);
+  assert.equal(start.joy, 0.35, 'input not mutated');
+});
+
+test('sharpenEmotions: already-distinct, single emotion and all-calm are no-ops', () => {
+  const distinct = { ...calm1, joy: 0.6, anger: 0.2, calm: 0.2 };
+  near(sharpenEmotions(distinct).joy, 0.6, 1e-12);
+  const one = { ...calm1, joy: 0.5, calm: 0.5 };
+  near(sharpenEmotions(one).joy, 0.5, 1e-12);
+  near(sharpenEmotions(calm1).calm, 1, 1e-12);
+});
+
+test('sharpenEmotions: exact tie is left finite (gamma capped), idempotent on a split distribution', () => {
+  const tie = { ...calm1, joy: 0.3, sadness: 0.3, calm: 0.4 };
+  const tied = sharpenEmotions(tie);
+  near(tied.joy, tied.sadness, 1e-12);
+  assert.ok(Object.values(tied).every(Number.isFinite));
+  const split = sharpenEmotions({ ...calm1, joy: 0.35, sadness: 0.33, anger: 0.32 });
+  near(sharpenEmotions(split).joy, split.joy, 1e-12, 'already at RATIO → no-op');
+  assert.equal(SHARPEN_MAX_GAMMA, 5);
 });
 
 test('displayShares: always 8 two-decimal shares summing to exactly 1', () => {

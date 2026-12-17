@@ -20,6 +20,16 @@ export function num(v: unknown, def: number, min: number, max: number): number {
   return clamp(n, min, max);
 }
 
+/**
+ * Monotonic timestamp: the later of `now` and `previous`, so a clock rollback can never move a
+ * state clock backwards. Used everywhere a write anchors an emotion or sleepiness clock to `now`;
+ * mirrors the same rule inside advanceEmotions / advanceSleepiness.
+ */
+export function laterTimestamp(now: number, previous: unknown): number {
+  const p = Number(previous);
+  return now > p ? now : p;
+}
+
 /** Deep freeze (returns the same object for chaining). */
 export function deepFreeze<T>(value: T): T {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {

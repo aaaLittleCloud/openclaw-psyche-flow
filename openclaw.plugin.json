@@ -44,7 +44,7 @@
         "type": "string",
         "enum": ["lean", "standard", "max"],
         "default": "standard",
-        "description": "Global prompt tier: lean (shortest wording, 800-char ceiling) / standard (1200) / max (expanded guidance, 4000). The ceiling is only a backstop; wording differs by tier. Agents cannot change it."
+        "description": "Global prompt tier: lean (bare rules, 1200-char ceiling) / standard (balanced wording, 2400) / max (full interpretation guidance, 6000). The ceiling is only a backstop; wording differs by tier. Agents cannot change it."
       },
       "refreshMinutes": {
         "type": "integer",

@@ -1,6 +1,6 @@
 {
   "name": "openclaw-psyche-flow",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "type": "module",
   "description": "Living inner state for OpenClaw agents: emotions, sleepiness, a daily schedule and cron events, injected each turn and driven by eight model tools.",
   "license": "MIT",

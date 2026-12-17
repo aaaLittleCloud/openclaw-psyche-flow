@@ -16,9 +16,9 @@ export const MAX_WHITELIST = 10;
 /** Injection budget tiers. Global-only: set in openclaw.json, never stored on an agent. */
 export type InjectionMode = 'lean' | 'standard' | 'max';
 export const INJECTION_LIMITS: Readonly<Record<InjectionMode, number>> = Object.freeze({
-  lean: 800,
-  standard: 1200,
-  max: 4000,
+  lean: 1200,
+  standard: 2400,
+  max: 6000,
 });
 
 /** Invalid or missing mode falls back to standard. */
