@@ -30,14 +30,14 @@ test('sanitizeEmotionConfig: default/non-object → 8 categories', () => {
   const out = sanitizeEmotionConfig(null);
   assert.deepEqual(Object.keys(out), ['categories'], 'only categories remain');
   assert.deepEqual(out.categories, [
-    { id: 'joy', name: 'Joy', halfLifeHours: 4 },
-    { id: 'sadness', name: 'Sadness', halfLifeHours: 6 },
-    { id: 'anger', name: 'Anger', halfLifeHours: 1.5 },
+    { id: 'joy', name: 'Joy', halfLifeHours: 1.5 },
+    { id: 'sadness', name: 'Sadness', halfLifeHours: 8 },
+    { id: 'anger', name: 'Anger', halfLifeHours: 3 },
     { id: 'calm', name: 'Calm', halfLifeHours: null },
-    { id: 'fear', name: 'Fear', halfLifeHours: 2 },
-    { id: 'disgust', name: 'Disgust', halfLifeHours: 3 },
-    { id: 'surprise', name: 'Surprise', halfLifeHours: 0.5 },
-    { id: 'contempt', name: 'Contempt', halfLifeHours: 4 },
+    { id: 'fear', name: 'Fear', halfLifeHours: 3.5 },
+    { id: 'disgust', name: 'Disgust', halfLifeHours: 4.5 },
+    { id: 'surprise', name: 'Surprise', halfLifeHours: 0.25 },
+    { id: 'contempt', name: 'Contempt', halfLifeHours: 5 },
   ]);
 });
 
@@ -57,7 +57,7 @@ test('sanitizeEmotionConfig: numeric clamping and partial categories override (c
   assert.equal(calm.halfLifeHours, null);
   assert.equal(calm.name, 'Calm', 'display names are fixed, caller-supplied name is ignored');
   assert.equal(out.categories.some((c) => c.id === 'xxx'), false);
-  assert.equal(out.categories.find((c) => c.id === 'anger').halfLifeHours, 1.5);
+  assert.equal(out.categories.find((c) => c.id === 'anger').halfLifeHours, 3);
 });
 
 test('sanitizeEmotionConfig: caller-supplied display names are never accepted (prompt-injection guard)', () => {
@@ -76,11 +76,11 @@ test('sanitizeEmotionConfig: caller-supplied display names are never accepted (p
 
 test('advanceEmotions: non-calm emotions decay exponentially by half-life to 0 (no baseline)', () => {
   const values = { ...DEFAULT_EMOTIONS(), surprise: 0.50 };
-  const r = advanceEmotions(DEFAULT_CATS, values, T0, T0 + 0.5 * H);
+  const r = advanceEmotions(DEFAULT_CATS, values, T0, T0 + 0.25 * H);
   assert.ok(Math.abs(r.values.surprise - 0.25) < 1e-9, 'halved after one half-life');
-  assert.equal(r.updatedAt, T0 + 0.5 * H);
+  assert.equal(r.updatedAt, T0 + 0.25 * H);
   assert.ok(Math.abs(sum(r.values) - 1) < 1e-9);
-  const r2 = advanceEmotions(DEFAULT_CATS, r.values, r.updatedAt, r.updatedAt + 0.5 * H);
+  const r2 = advanceEmotions(DEFAULT_CATS, r.values, r.updatedAt, r.updatedAt + 0.25 * H);
   assert.ok(Math.abs(r2.values.surprise - 0.125) < 1e-9);
   const r3 = advanceEmotions(DEFAULT_CATS, values, T0, T0 + 100 * 24 * H);
   assert.ok(r3.values.surprise < 1e-9, 'approaches 0 over a long time (no fallback to a non-zero baseline)');

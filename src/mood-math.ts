@@ -12,11 +12,8 @@
  *  - Instant delta damping is g(d) = tanh(1.4·d): odd, monotone, smooth, slope 1.4 at 0 (small
  *    changes get a small boost), saturating below 1 for |d| ≤ 1.
  */
-import { EMOTION_IDS } from './emotions.js';
+import { DELTA_IDS } from './emotions.js';
 import { clamp } from './utils.js';
-
-/** Non-calm emotion ids (7); calm is never a direct target of a delta. */
-export const DELTA_IDS: readonly string[] = EMOTION_IDS.filter((id) => id !== 'calm');
 
 /** All 8 ids in the canonical order (non-calm first, calm last). */
 const ALL_IDS: readonly string[] = [...DELTA_IDS, 'calm'];

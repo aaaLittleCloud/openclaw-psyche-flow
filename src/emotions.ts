@@ -20,6 +20,14 @@ export { EMOTION_NAMES };
 export type EmotionId = (typeof EMOTION_IDS)[number];
 export type EmotionMap = Record<EmotionId, number>;
 
+/** Non-calm ids — the only keys that accept instant deltas or schedule targets. */
+export type DeltaId = Exclude<EmotionId, 'calm'>;
+
+/** The 7 non-calm ids in canonical order; calm is always the remainder, never a target. */
+export const DELTA_IDS: readonly DeltaId[] = Object.freeze(
+  EMOTION_IDS.filter((id): id is DeltaId => id !== 'calm'),
+);
+
 /** A single emotion category config (id + fixed English display name + decay half-life; calm has no half-life). */
 export interface EmotionCategory {
   id: EmotionId;
@@ -28,16 +36,16 @@ export interface EmotionCategory {
   halfLifeHours: number | null;
 }
 
-/** Default category table (calm has no half-life, remainder renormalized; half-lives sped up by ~1/3 overall). */
+/** Default category table (calm has no half-life, remainder renormalized). Half-lives follow affect-recovery ordering: brief orienting (surprise) and positive affect (joy) fade fast; rumination- and attitude-linked emotions (sadness, contempt, disgust) persist. */
 const DEFAULT_CATEGORIES: Readonly<EmotionCategory[]> = Object.freeze([
-  { id: 'joy', name: 'Joy', halfLifeHours: 4 },
-  { id: 'sadness', name: 'Sadness', halfLifeHours: 6 },
-  { id: 'anger', name: 'Anger', halfLifeHours: 1.5 },
+  { id: 'joy', name: 'Joy', halfLifeHours: 1.5 },
+  { id: 'sadness', name: 'Sadness', halfLifeHours: 8 },
+  { id: 'anger', name: 'Anger', halfLifeHours: 3 },
   { id: 'calm', name: 'Calm', halfLifeHours: null },
-  { id: 'fear', name: 'Fear', halfLifeHours: 2 },
-  { id: 'disgust', name: 'Disgust', halfLifeHours: 3 },
-  { id: 'surprise', name: 'Surprise', halfLifeHours: 0.5 },
-  { id: 'contempt', name: 'Contempt', halfLifeHours: 4 },
+  { id: 'fear', name: 'Fear', halfLifeHours: 3.5 },
+  { id: 'disgust', name: 'Disgust', halfLifeHours: 4.5 },
+  { id: 'surprise', name: 'Surprise', halfLifeHours: 0.25 },
+  { id: 'contempt', name: 'Contempt', halfLifeHours: 5 },
 ]);
 
 /** Neutral emotion distribution: fully calm (0 for every non-calm emotion) — returns a fresh object each time. */
@@ -172,6 +180,26 @@ export interface TopEmotion {
 }
 
 /**
+ * Rank emotion ids by share descending, ties by EMOTION_IDS order. `exclude` drops ids before
+ * ranking (e.g. ['calm']). Returns full-precision shares so callers choose their own rounding,
+ * names and formatting — one ranking rule shared by the injection line and the /psyche summary.
+ */
+export function rankEmotions(
+  values: unknown,
+  n = 3,
+  exclude?: readonly string[],
+): Array<{ id: EmotionId; share: number }> {
+  const dist = normalizeEmotions(values);
+  const cap = Number.isInteger(n) ? Math.max(1, n) : 3;
+  const excl = new Set(exclude ?? []);
+  return EMOTION_IDS
+    .filter((id) => !excl.has(id))
+    .map((id) => ({ id, share: dist[id] }))
+    .sort((a, b) => b.share - a.share || EMOTION_IDS.indexOf(a.id) - EMOTION_IDS.indexOf(b.id))
+    .slice(0, cap);
+}
+
+/**
  * Top n emotions (by share descending, ties by EMOTION_IDS order): [{id, name, percent(integer)}].
  * `names` overrides the display name per id (e.g. custom emotionCategories); missing ids fall back to
  * EMOTION_NAMES; `exclude` drops ids before ranking (e.g. ['calm'] to surface the emotions that vary).
@@ -183,13 +211,6 @@ export function topEmotions(
   names?: Readonly<Record<string, string>>,
   exclude?: readonly string[],
 ): TopEmotion[] {
-  const dist = normalizeEmotions(values);
-  const cap = Number.isInteger(n) ? Math.max(1, n) : 3;
-  const excl = new Set(exclude ?? []);
-  return EMOTION_IDS
-    .filter((id) => !excl.has(id))
-    .map((id) => ({ id, name: names?.[id] ?? EMOTION_NAMES[id], value: dist[id], percent: Math.round(dist[id] * 100) }))
-    .sort((a, b) => b.value - a.value || EMOTION_IDS.indexOf(a.id) - EMOTION_IDS.indexOf(b.id))
-    .slice(0, cap)
-    .map(({ id, name, percent }) => ({ id, name, percent }));
+  return rankEmotions(values, n, exclude)
+    .map(({ id, share }) => ({ id, name: names?.[id] ?? EMOTION_NAMES[id], percent: Math.round(share * 100) }));
 }

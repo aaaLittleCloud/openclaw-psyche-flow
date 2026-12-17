@@ -7,6 +7,7 @@ import {
 } from '../src/events.ts';
 import { defaultAgentState } from '../src/state.ts';
 import { DEFAULT_EMOTIONS } from '../src/emotions.ts';
+import { applyMoodDeltas } from '../src/mood-math.ts';
 import { resolveConfig } from '../src/config.ts';
 
 const TZ = 'Asia/Shanghai';
@@ -331,7 +332,9 @@ test('rollDailyEvents: a hit applies one-shot emotionDelta and sleepinessDelta d
   };
   const start = baseState();
   const s = rollDailyEvents(start, cfg, NINE_AM, TZ);
-  assert.ok(Math.abs(s.emotions.joy - 0.4 / 1.4) < 1e-9, 'joy share = 0.4/(1 calm + 0.4 joy) after delta + renormalize');
+  // Same rule as psyche_feel: damped by tanh(1.4·d) and absorbed from calm, not raw added.
+  const expectedJoy = Math.tanh(1.4 * 0.4);
+  assert.ok(Math.abs(s.emotions.joy - expectedJoy) < 1e-9, 'joy share = tanh(1.4·0.4) damped delta (same as psyche_feel)');
   assert.ok(Math.abs(Object.values(s.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-9, 'distribution stays normalized');
   assert.equal(s.eventLastHit.boost, NINE_AM);
   // sleepiness clamps at 0 from 0 + (-20): use a starting value to see the delta
@@ -342,6 +345,40 @@ test('rollDailyEvents: a hit applies one-shot emotionDelta and sleepinessDelta d
   // original state not mutated (pure)
   assert.equal(start.emotions.joy, 0);
   assert.equal(sleepier.sleepiness, 50);
+});
+
+test('rollDailyEvents: emotionDelta uses the SAME math as psyche_feel (damping, calm buffer, top-3)', () => {
+  const deltas = { joy: 0.8, fear: -0.5, anger: 0.3, disgust: 0.2, surprise: -0.1 };
+  const cfg = {
+    randomEventsEnabled: true,
+    randomEvents: [{
+      id: 'mix', name: 'Mix', text: 'x', cron: '0 9 * * *',
+      probability: 1, cooldownDays: 1, durationMinutes: 60,
+      emotionDelta: deltas,
+    }],
+  };
+  // A non-neutral starting distribution so the calm-buffer / decrease paths are exercised too.
+  const start = { ...baseState(), emotions: { ...DEFAULT_EMOTIONS(), sadness: 0.2, calm: 0.8 } };
+  const eventResult = rollDailyEvents(start, cfg, NINE_AM, TZ);
+  const feelResult = applyMoodDeltas(start.emotions, deltas, 3);
+  assert.deepEqual(eventResult.emotions, feelResult.values, 'event hit must produce exactly the same distribution as psyche_feel');
+  assert.equal(feelResult.applied, 3, '5 non-zero deltas → top 3 applied');
+  assert.equal(feelResult.ignored, 2, '2 deltas beyond the cap are ignored');
+  assert.equal(start.emotions.sadness, 0.2, 'input state not mutated');
+});
+
+test('rollDailyEvents: a large single emotionDelta is damped, never applied raw', () => {
+  const cfg = {
+    randomEventsEnabled: true,
+    randomEvents: [{
+      id: 'big', name: 'Big', text: 'x', cron: '0 9 * * *',
+      probability: 1, cooldownDays: 1, durationMinutes: 60,
+      emotionDelta: { joy: 1 },
+    }],
+  };
+  const s = rollDailyEvents(baseState(), cfg, NINE_AM, TZ);
+  assert.ok(Math.abs(s.emotions.joy - Math.tanh(1.4)) < 1e-9, 'raw +1 damped to tanh(1.4) ≈ 0.885, not a full 1.0 swing');
+  assert.ok(s.emotions.calm > 0, 'calm keeps the remainder, never driven negative by a single delta');
 });
 
 test('rollDailyEvents: cooldown — skips day 2, hits again day 3', () => {

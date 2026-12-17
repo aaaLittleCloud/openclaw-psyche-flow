@@ -35,7 +35,7 @@ test('configSet scope=agent partial emotions patch keeps custom categories', asy
   const res = await configSet.execute('c1', { scope: 'agent', patch: { emotions: { categories: [{ id: 'joy', name: 'Joy', halfLifeHours: 2 }] } } });
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
-  assert.equal(st.emotionCategories.find((c) => c.id === 'joy').halfLifeHours, 2, 'custom halfLifeHours should not be reset to default 4');
+  assert.equal(st.emotionCategories.find((c) => c.id === 'joy').halfLifeHours, 2, 'custom halfLifeHours should not be reset to the default');
 });
 
 test('configSet: unknown emotion config fields are ignored', async () => {
@@ -93,7 +93,6 @@ test('psyche_state_reset scope=emotions resets only emotions, leaves sleepiness/
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
   s.emotions = { joy: 0.5, sadness: 0, anger: 0, calm: 0.5, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
-  s.moodHistory = [{ at: Date.now(), reason: 'x' }];
   s.sleepiness = 60;
   s.sleepinessAt = Date.now();
   s.scheduleItems = [{ id: 'd1', title: 'Meal', weekday: 1, start: '12:00', end: '13:00', type: 'normal', note: '' }];
@@ -106,7 +105,6 @@ test('psyche_state_reset scope=emotions resets only emotions, leaves sleepiness/
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
   assert.ok(Math.abs(st.emotions.calm - 1) < 1e-9, 'emotions should be restored to fully calm');
-  assert.deepEqual(st.moodHistory, [], 'emotion history should be cleared');
   assert.equal(st.sleepiness, 60, 'sleepiness should stay unchanged');
   assert.ok(st.scheduleItems.some((i) => i.id === 'd1'), 'user schedule should stay unchanged');
   assert.equal(st.scheduleItems.length, 1, 'respect user edits, do not force re-add default sleep');
@@ -114,11 +112,10 @@ test('psyche_state_reset scope=emotions resets only emotions, leaves sleepiness/
 });
 
 test('psyche_state_reset scope=config resets only config params, leaves emotions/sleepiness/schedule', async () => {
-  const cfg = resolveConfig({ whitelist: ['main'], timezone: 'Asia/Shanghai', budgetChars: 1200 });
+  const cfg = resolveConfig({ whitelist: ['main'], timezone: 'Asia/Shanghai', injectionMode: 'max' });
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
   s.timezone = 'UTC';
-  s.budgetChars = 3000;
   s.sleepiness = 70;
   s.emotions = { joy: 0.4, sadness: 0, anger: 0, calm: 0.6, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
   await store.set('main', s);
@@ -129,9 +126,8 @@ test('psyche_state_reset scope=config resets only config params, leaves emotions
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
   assert.equal(st.timezone, undefined, 'timezone override should revert to unset (not freeze the template value)');
-  assert.equal(st.budgetChars, undefined, 'injection budget override should revert to unset');
   assert.equal(resolveAgentState(st, cfg).timezone, 'Asia/Shanghai', 'after resolution should fall back to the global timezone');
-  assert.equal(resolveAgentState(st, cfg).budgetChars, 1200, 'after resolution should fall back to the global budget');
+  assert.equal(cfg.injectionMode, 'max', 'injectionMode remains a global setting through resets');
   assert.equal(st.sleepiness, 70, 'sleepiness should stay unchanged');
   assert.ok(Math.abs(st.emotions.calm - 0.6) < 1e-9, 'emotion distribution should stay unchanged');
 });
@@ -145,7 +141,7 @@ test('scheduleSet scope=global allowed for a whitelisted agent', async () => {
     CTX,
   );
   const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
-  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal' }] });
+  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal', sleepinessRate: 0 }] });
   assert.equal(res.details.ok, true);
   assert.equal(currentCfg.scheduleItems.length, 1, 'global schedule should be written');
 });
@@ -159,7 +155,7 @@ test('scheduleSet scope=global rejected for a non-whitelisted agent', async () =
     { agentId: 'other', sessionKey: 'agent:other' },
   );
   const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
-  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal' }] });
+  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal', sleepinessRate: 0 }] });
   assert.equal(res.details.ok, false);
   assert.match(res.content[0].text, /not on the psyche-flow whitelist/i);
   assert.equal(currentCfg.scheduleItems.length, 0, 'global schedule should not be written');
@@ -189,13 +185,13 @@ test('scheduleSet without scope defaults to agent and does not write the global 
     CTX,
   );
   const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
-  const res = await scheduleSet.execute('c1', { action: 'add', entries: [{ title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal' }] });
+  const res = await scheduleSet.execute('c1', { action: 'add', entries: [{ title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal', sleepinessRate: 0 }] });
   assert.equal(res.details.ok, true);
   assert.equal(currentCfg.scheduleItems.length, 0, 'global schedule should stay empty when scope is omitted');
 });
 
 test('scheduleSet scope=global writes only the schedule, does not persist the whole template', async () => {
-  const cfg = resolveConfig({ whitelist: ['main'], budgetChars: 1200 });
+  const cfg = resolveConfig({ whitelist: ['main'], injectionMode: 'max' });
   const { store } = makeStore(cfg);
   let currentCfg = cfg;
   let setConfigCalled = 0;
@@ -209,11 +205,11 @@ test('scheduleSet scope=global writes only the schedule, does not persist the wh
     CTX,
   );
   const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
-  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal' }] });
+  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'Meeting', weekday: 1, start: '09:00', end: '10:00', type: 'normal', sleepinessRate: 0 }] });
   assert.equal(res.details.ok, true);
   assert.equal(currentCfg.scheduleItems.length, 1, 'global schedule should be written');
   assert.equal(setConfigCalled, 0, 'scheduleSet should not call setConfig (i.e. not persist the whole template)');
-  assert.equal(currentCfg.budgetChars, 1200, 'the template field budgetChars should not be changed by scheduleSet');
+  assert.equal(currentCfg.injectionMode, 'max', 'the global injectionMode should not be changed by scheduleSet');
 });
 
 test('configSet scope=template allowed for a whitelisted agent', async () => {
@@ -317,16 +313,34 @@ test('configSet: a normal field edit reports success without an overwrite warnin
   await store.set('main', defaultAgentState('main', cfg));
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { budgetChars: 1300 } });
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { timezone: 'UTC' } });
   assert.equal(res.details.ok, true);
   assert.doesNotMatch(res.content[0].text, /will be overwritten|updateEnabled/);
 });
 
+test('configSet cannot change injectionMode (global-only, both scopes)', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], injectionMode: 'max' });
+  const { store, mem } = makeStore(cfg);
+  let currentCfg = cfg;
+  await store.set('main', defaultAgentState('main', cfg));
+  const tools = createTools(
+    { store, getConfig: () => currentCfg, setConfig: (n) => { currentCfg = n; }, setSchedule: () => {} },
+    CTX,
+  );
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+  for (const scope of ['agent', 'template']) {
+    const res = await configSet.execute('c1', { scope, patch: { injectionMode: 'lean', budgetChars: 300 } });
+    assert.equal(res.details.ok, false, `${scope}: budget fields are not modifiable`);
+    assert.match(res.content[0].text, /No modifiable fields/);
+  }
+  assert.equal(currentCfg.injectionMode, 'max', 'global mode unchanged');
+  assert.equal('budgetChars' in mem.get('agent:main'), false, 'legacy budget never written to agent state');
+});
+
 test('psyche_config_query reports the current state model', async () => {
-  const cfg = resolveConfig({ whitelist: ['main'] });
+  const cfg = resolveConfig({ whitelist: ['main'], injectionMode: 'lean' });
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
-  s.moodHistory = [{ at: Date.now(), reason: 'Self-reported: joy 14%' }];
   await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configQuery = tools.find((t) => t.name === 'psyche_config_query');
@@ -336,7 +350,7 @@ test('psyche_config_query reports the current state model', async () => {
   assert.doesNotMatch(text, /debounce|minTurns|inference timeout|reported rate/);
   assert.match(text, /psyche_feel/);
   assert.match(text, /schedule/i);
-  assert.match(text, /Self-reported/);
+  assert.match(text, /injection mode lean \(800 chars/);
 });
 
 test("configSet scope=agent partial patch does not overwrite the agent's custom categories (P0-5)", async () => {
@@ -347,10 +361,10 @@ test("configSet scope=agent partial patch does not overwrite the agent's custom 
   await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'agent', patch: { budgetChars: 1400 } });
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { timezone: 'UTC' } });
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
-  assert.equal(st.budgetChars, 1400);
+  assert.equal(st.timezone, 'UTC');
   assert.equal(st.emotionCategories.find((c) => c.id === 'joy').halfLifeHours, 2, 'agent custom categories untouched by unrelated patch');
 });
 
@@ -370,12 +384,11 @@ test('eventSet add without id: auto-generates id and writes (P1-8)', async () =>
   assert.ok(evs[0].id, 'new event should auto-generate an id');
 });
 
-test('psyche_state_reset scope=emotions resets distribution and history (T-13)', async () => {
+test('psyche_state_reset scope=emotions resets distribution (T-13)', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
   s.emotions = { calm: 0, joy: 1, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
-  s.moodHistory = [{ at: Date.now(), reason: 'old' }];
   await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const reset = tools.find((t) => t.name === 'psyche_state_reset');
@@ -383,7 +396,6 @@ test('psyche_state_reset scope=emotions resets distribution and history (T-13)',
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
   assert.equal(st.emotions.calm, 1, 'emotions reset to fully calm');
-  assert.deepEqual(st.moodHistory, [], 'history cleared');
 });
 
 test('eventSet add keeps an explicit id (P1-4)', async () => {
@@ -528,7 +540,6 @@ test('psyche_state_reset scope=config deletes config overrides so they fall back
   const { store, mem } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
   s.timezone = 'Asia/Tokyo';
-  s.budgetChars = 2000;
   s.emotionCategories = [{ id: 'joy', name: 'Joy', halfLifeHours: 2 }];
   await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
@@ -537,7 +548,6 @@ test('psyche_state_reset scope=config deletes config overrides so they fall back
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
   assert.equal('timezone' in st, false);
-  assert.equal('budgetChars' in st, false);
   assert.equal('emotionCategories' in st, false);
   assert.equal('resetEpoch' in st, false);
 });
@@ -571,35 +581,28 @@ test('eventSet add rejects a reserved id (__proto__)', async () => {
   assert.match(res.content[0].text, /reserved/);
 });
 
-test('psyche_config_query shows recent emotion changes (moodHistory reader)', async () => {
+test('psyche_config_query reports the current settings without a change-history section', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store } = makeStore(cfg);
-  const s = defaultAgentState('main', cfg);
-  s.moodHistory = [
-    { at: Date.now(), reason: 'Auto emotion update (confidence 100%)' },
-    { at: Date.now() - 3600e3, reason: 'Auto emotion update (confidence 80%)' },
-  ];
-  await store.set('main', s);
+  await store.set('main', defaultAgentState('main', cfg));
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const configQuery = tools.find((t) => t.name === 'psyche_config_query');
   const res = await configQuery.execute('c1', {});
   assert.equal(res.details.ok, true);
-  const text = res.content[0].text;
-  assert.match(text, /Recent emotion changes:/);
-  assert.match(text, /Auto emotion update/);
+  assert.doesNotMatch(res.content[0].text, /Recent emotion changes:/);
 });
 
 test('configSet scope=template warns when writing fields locked in openclaw.json (P1)', async () => {
-  const cfg = resolveConfig({ whitelist: ['main'], budgetChars: 1200 });
+  const cfg = resolveConfig({ whitelist: ['main'], timezone: 'Asia/Shanghai' });
   const { store } = makeStore(cfg);
   const tools = createTools(
-    { store, getConfig: () => cfg, setConfig: () => {}, setSchedule: () => {}, getLockedTemplateFields: () => new Set(['budgetChars']) },
+    { store, getConfig: () => cfg, setConfig: () => {}, setSchedule: () => {}, getLockedTemplateFields: () => new Set(['timezone']) },
     CTX,
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'template', patch: { budgetChars: 2000 } });
+  const res = await configSet.execute('c1', { scope: 'template', patch: { timezone: 'UTC' } });
   assert.equal(res.details.ok, true);
-  assert.match(res.content[0].text, /budgetChars.*openclaw\.json/);
+  assert.match(res.content[0].text, /timezone.*openclaw\.json/);
 });
 
 // --- sleepinessCfg is flat now: a partial patch keeps other fields; no drift table to preserve ---
@@ -648,7 +651,7 @@ test('scheduleSet scope=global warns when scheduleItems is locked in openclaw.js
     CTX,
   );
   const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
-  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'New', weekday: 2, start: '11:00', end: '12:00', type: 'normal' }] });
+  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'New', weekday: 2, start: '11:00', end: '12:00', type: 'normal', sleepinessRate: 0 }] });
   assert.equal(res.details.ok, true);
   assert.match(res.content[0].text, /scheduleItems.*openclaw\.json/);
   assert.match(res.content[0].text, /overridden/);
@@ -670,7 +673,7 @@ test('scheduleSet scope=global gives no lock warning when scheduleItems is not a
     CTX,
   );
   const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
-  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'New', weekday: 2, start: '11:00', end: '12:00', type: 'normal' }] });
+  const res = await scheduleSet.execute('c1', { action: 'add', scope: 'global', entries: [{ title: 'New', weekday: 2, start: '11:00', end: '12:00', type: 'normal', sleepinessRate: 0 }] });
   assert.equal(res.details.ok, true);
   assert.doesNotMatch(res.content[0].text, /openclaw\.json/);
 });
@@ -726,7 +729,7 @@ test('configSet/scheduleSet/eventSet do not reset updatedAt (emotion-decay clock
   const s1 = defaultAgentState('main', cfg);
   s1.updatedAt = oldTs;
   await store.set('main', s1);
-  await tools.find((t) => t.name === 'psyche_config_set').execute('c1', { scope: 'agent', patch: { budgetChars: 1300 } });
+  await tools.find((t) => t.name === 'psyche_config_set').execute('c1', { scope: 'agent', patch: { timezone: 'UTC' } });
   assert.equal(mem.get('agent:main').updatedAt, oldTs, 'configSet must not reset updatedAt');
 
   // eventSet
@@ -740,7 +743,7 @@ test('configSet/scheduleSet/eventSet do not reset updatedAt (emotion-decay clock
   const s3 = defaultAgentState('main', cfg);
   s3.updatedAt = oldTs;
   await store.set('main', s3);
-  await tools.find((t) => t.name === 'psyche_schedule_set').execute('c3', { action: 'add', scope: 'agent', entries: [{ title: 'T', start: '10:00', end: '11:00', type: 'work' }] });
+  await tools.find((t) => t.name === 'psyche_schedule_set').execute('c3', { action: 'add', scope: 'agent', entries: [{ title: 'T', start: '10:00', end: '11:00', type: 'work', sleepinessRate: 0 }] });
   assert.equal(mem.get('agent:main').updatedAt, oldTs, 'scheduleSet must not reset updatedAt');
 });
 

@@ -82,17 +82,6 @@ test('psyche_feel: clamps deltas to -1..1, rejects empty and calm-only calls', a
   assert.ok(st.emotions.sadness >= 0);
 });
 
-test('psyche_feel: records a self-report entry in moodHistory (bounded to 10)', async () => {
-  const cfg = resolveConfig({ whitelist: ['main'] });
-  const { store, mem } = makeStore(cfg);
-  await store.set('main', defaultAgentState('main', cfg));
-  const feel = feelTool(store, cfg);
-  for (let i = 0; i < 12; i += 1) await feel.execute('c' + i, { deltas: { joy: 0.05 } });
-  const st = mem.get('agent:main');
-  assert.equal(st.moodHistory.length, 10, 'history bounded to 10');
-  assert.match(st.moodHistory[0].reason, /Self-reported/);
-});
-
 test('psyche_feel: updatedAt stays monotonic on a clock rollback', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store, mem } = makeStore(cfg);

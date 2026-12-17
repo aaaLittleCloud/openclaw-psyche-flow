@@ -2,14 +2,15 @@
  * openclaw-psyche-flow — template + global master schedule persistence.
  *
  * The global template is "the initial value for all agents", and reset (psyche_state_reset)
- * restores to it too. Template fields editable by tools (timezone/budgetChars/refreshMinutes/
+ * restores to it too. Template fields editable by tools (timezone/refreshMinutes/
  * emotions/sleepinessCfg/initialSleepiness/randomEventsEnabled/randomEvents) must
  * survive restarts, so they are persisted in a separate openKeyedStoreV2 namespace.
  *
  * The global master schedule (scheduleItems) is persisted in its OWN namespace/key, separate from
- * the template: a global-schedule write must not rewrite the whole template (budgetChars/emotions/
- * ...), so the two can be edited independently. The whitelist / allSessions (admin switches) remain
- * user-managed in openclaw.json and always come from api.pluginConfig — they are not persisted here.
+ * the template: a global-schedule write must not rewrite the whole template (timezone/emotions/
+ * ...), so the two can be edited independently. The whitelist / allSessions / injectionMode
+ * (admin switches) remain user-managed in openclaw.json and always come from api.pluginConfig —
+ * they are not persisted here.
  */
 import { resolveConfig, type ResolvedConfig } from './config.js';
 import type { EmotionConfig } from './emotions.js';
@@ -23,7 +24,6 @@ import { noopLog, type Logger } from './log.js';
 export interface TemplateState {
   version: 1;
   timezone: string;
-  budgetChars: number;
   refreshMinutes: number;
   emotions: EmotionConfig;
   sleepinessCfg: SleepinessCfg;
@@ -34,7 +34,7 @@ export interface TemplateState {
 
 /** Persistable template field keys (tool-editable fields that must survive restarts). */
 export const TEMPLATE_FIELD_KEYS = [
-  'timezone', 'budgetChars', 'refreshMinutes', 'emotions', 'sleepinessCfg',
+  'timezone', 'refreshMinutes', 'emotions', 'sleepinessCfg',
   'initialSleepiness', 'randomEventsEnabled', 'randomEvents',
 ] as const;
 
@@ -43,7 +43,6 @@ export function templateFromConfig(cfg: ResolvedConfig): TemplateState {
   return {
     version: 1,
     timezone: cfg.timezone,
-    budgetChars: cfg.budgetChars,
     refreshMinutes: cfg.refreshMinutes,
     emotions: cfg.emotions,
     sleepinessCfg: cfg.sleepinessCfg,

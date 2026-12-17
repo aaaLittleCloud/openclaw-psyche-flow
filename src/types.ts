@@ -3,12 +3,12 @@
  *
  * Agent state is the value at agent:<agentId> in openKeyedStoreV2, shape-checked by sanitizeAgentState.
  */
-import type { EmotionMap, EmotionCategory } from './emotions.js';
+import type { EmotionMap, EmotionCategory, DeltaId } from './emotions.js';
 import type { SleepinessCfg } from './energy.js';
 import type { ScheduleItem } from './schedule.js';
 
 /** Per-emotion one-shot delta applied when a random event fires (values are added to the distribution). */
-export type EmotionDelta = Partial<Record<'joy' | 'sadness' | 'anger' | 'fear' | 'disgust' | 'surprise' | 'contempt', number>>;
+export type EmotionDelta = Partial<Record<DeltaId, number>>;
 
 /** Random event (scheduled mood event). A hit applies its deltas to emotion/sleepiness and records its text. */
 export interface RandomEvent {
@@ -35,19 +35,13 @@ export interface ActiveEffect {
   endsAt: number;
 }
 
-/** A single mood-history entry. */
-export interface MoodHistoryEntry {
-  at: number;
-  reason: string;
-}
-
 /**
  * Agent-level state (persisted shape, after shape-checking).
  *
  * Runtime fields (version/agentId/updatedAt/sleepiness/sleepinessAt/
- * emotions/moodHistory/activeEffects/eventLastHit/eventLastMinute/scheduleItems)
+ * emotions/activeEffects/eventLastHit/eventLastMinute/scheduleItems)
  * always exist;
- * "config-override" fields (sleepinessCfg/timezone/budgetChars/refreshMinutes/
+ * "config-override" fields (sleepinessCfg/timezone/refreshMinutes/
  * emotionCategories/randomEvents/randomEventsEnabled/voiceOutput) default to
  * not persisted (unset), and only exist after an agent explicitly overrides them via
  * config_set scope=agent; on read, resolveAgentState(state, config) falls back to global values.
@@ -61,11 +55,9 @@ export interface AgentState {
   sleepinessAt: number;
   sleepinessCfg?: SleepinessCfg;
   timezone?: string;
-  budgetChars?: number;
   refreshMinutes?: number;
   emotions: EmotionMap;
   emotionCategories?: EmotionCategory[];
-  moodHistory: MoodHistoryEntry[];
   activeEffects: ActiveEffect[];
   eventLastHit: Record<string, number>;
   eventLastMinute: Record<string, number>;

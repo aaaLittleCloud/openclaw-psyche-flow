@@ -5,13 +5,26 @@
  * and clamping, and never throws. Agent state lives in state.ts.
  */
 import { deepFreeze, num } from './utils.js';
-import { sanitizeEmotionConfig, type EmotionCategory } from './emotions.js';
+import { sanitizeEmotionConfig } from './emotions.js';
 import { sanitizeSleepinessCfg, type SleepinessCfg } from './energy.js';
 import { sanitizeScheduleItems, isValidTimezone, type ScheduleItem } from './schedule.js';
 import { sanitizeEvents, ensureEventIds, type RandomEvent } from './events.js';
 
 /** Whitelist size cap. */
 export const MAX_WHITELIST = 10;
+
+/** Injection budget tiers. Global-only: set in openclaw.json, never stored on an agent. */
+export type InjectionMode = 'lean' | 'standard' | 'max';
+export const INJECTION_LIMITS: Readonly<Record<InjectionMode, number>> = Object.freeze({
+  lean: 800,
+  standard: 1200,
+  max: 4000,
+});
+
+/** Invalid or missing mode falls back to standard. */
+export function parseInjectionMode(value: unknown): InjectionMode {
+  return value === 'lean' || value === 'standard' || value === 'max' ? value : 'standard';
+}
 
 /** System timezone via Intl (falls back to 'UTC' when unavailable). */
 function systemTimezone(): string {
@@ -27,20 +40,8 @@ export const DEFAULTS = deepFreeze({
   allSessions: false,
   voiceOutput: false,
   whitelist: [] as string[],
-  budgetChars: 1200,
+  injectionMode: 'standard' as InjectionMode,
   refreshMinutes: 5,
-  emotions: {
-    categories: [
-      { id: 'joy', name: 'Joy', halfLifeHours: 4 },
-      { id: 'sadness', name: 'Sadness', halfLifeHours: 6 },
-      { id: 'anger', name: 'Anger', halfLifeHours: 1.5 },
-      { id: 'calm', name: 'Calm', halfLifeHours: null },
-      { id: 'fear', name: 'Fear', halfLifeHours: 2 },
-      { id: 'disgust', name: 'Disgust', halfLifeHours: 3 },
-      { id: 'surprise', name: 'Surprise', halfLifeHours: 0.5 },
-      { id: 'contempt', name: 'Contempt', halfLifeHours: 4 },
-    ] as EmotionCategory[],
-  },
   sleepinessCfg: { drainPerReplyChar: 0.01 } as SleepinessCfg,
   initialSleepiness: 0,
   randomEventsEnabled: true,
@@ -70,7 +71,7 @@ export interface ResolvedConfig {
   voiceOutput: boolean;
   whitelist: string[];
   timezone: string;
-  budgetChars: number;
+  injectionMode: InjectionMode;
   refreshMinutes: number;
   emotions: ReturnType<typeof sanitizeEmotionConfig>;
   sleepinessCfg: SleepinessCfg;
@@ -104,18 +105,14 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     ? sanitizeEvents(ensureEventIds(r.randomEvents))
     : sanitizeEvents(DEFAULTS.randomEvents);
 
-  const emoRaw = (r.emotions && typeof r.emotions === 'object' && !Array.isArray(r.emotions))
-    ? r.emotions as Record<string, unknown>
-    : {};
-
   return {
     allSessions: typeof r.allSessions === 'boolean' ? r.allSessions : DEFAULTS.allSessions,
     voiceOutput: typeof r.voiceOutput === 'boolean' ? r.voiceOutput : DEFAULTS.voiceOutput,
     whitelist,
     timezone: isValidTimezone(r.timezone) ? String(r.timezone).trim() : systemTimezone(),
-    budgetChars: Math.round(num(r.budgetChars, DEFAULTS.budgetChars, 200, 4000)),
+    injectionMode: parseInjectionMode(r.injectionMode),
     refreshMinutes: Math.round(num(r.refreshMinutes, DEFAULTS.refreshMinutes, 1, 60)),
-    emotions: sanitizeEmotionConfig({ ...emoRaw, categories: emoRaw.categories ?? DEFAULTS.emotions.categories }),
+    emotions: sanitizeEmotionConfig(r.emotions),
     sleepinessCfg: sanitizeSleepinessCfg(r.sleepinessCfg),
     initialSleepiness: Math.round(num(r.initialSleepiness, DEFAULTS.initialSleepiness, 0, 100)),
     scheduleItems: sanitizeScheduleItems(r.scheduleItems),

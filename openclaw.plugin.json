@@ -40,11 +40,11 @@
         "type": "string",
         "description": "IANA timezone used for schedule, cron and time labels. Defaults to the system timezone when unset."
       },
-      "budgetChars": {
-        "type": "integer",
-        "minimum": 200,
-        "maximum": 4000,
-        "description": "Hard character budget for the injected state block."
+      "injectionMode": {
+        "type": "string",
+        "enum": ["lean", "standard", "max"],
+        "default": "standard",
+        "description": "Global prompt tier: lean (shortest wording, 800-char ceiling) / standard (1200) / max (expanded guidance, 4000). The ceiling is only a backstop; wording differs by tier. Agents cannot change it."
       },
       "refreshMinutes": {
         "type": "integer",
@@ -155,10 +155,10 @@
                 "contempt": { "type": "number", "minimum": 0, "maximum": 1 }
               }
             },
-            "sleepinessTarget": { "type": "number", "minimum": 0, "maximum": 100, "description": "Active-slot target 0..100." },
-            "tauHours": { "type": "number", "minimum": 0.1, "maximum": 720, "description": "Approach time constant in hours (default 2)." }
+            "sleepinessRate": { "type": "number", "minimum": -1, "maximum": 1, "description": "Required signed rate /hour: negative → 0, positive → 100, 0 holds." },
+            "tauHours": { "type": "number", "minimum": 0.1, "maximum": 720, "description": "Emotion target time constant in hours (default 2)." }
           },
-          "required": ["title", "start", "end"],
+          "required": ["title", "start", "end", "sleepinessRate"],
           "oneOf": [
             { "required": ["weekday"] },
             { "required": ["date"] }

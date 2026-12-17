@@ -23,8 +23,8 @@ export interface ScheduleItem {
   note: string;
   /** Per-emotion target share (0..1, at most 3 non-calm ids) approached exponentially within the slot. */
   emotionTargets?: ScheduleEmotionTargets;
-  /** Sleepiness target (0..100) approached within the slot; absent = no sleepiness target. */
-  sleepinessTarget?: number;
+  /** Signed sleepiness rate (−1..1 per hour) applied while the slot is active; positive → 100, negative → 0. */
+  sleepinessRate: number;
   /** Approach time constant in hours (0.1..720, default 2). */
   tauHours?: number;
 }
@@ -134,7 +134,13 @@ export function sanitizeScheduleItems(raw: unknown): ScheduleItem[] {
   if (!Array.isArray(raw)) return [];
   const out: ScheduleItem[] = [];
   for (const entry of raw) {
-    const v = validateEntry(entry, false);
+    // Persistence is lenient for legacy entries saved before sleepinessRate existed: a missing
+    // rate defaults to 0 (hold), so loading never drops a user's schedule. Creation stays strict.
+    const candidate = (entry && typeof entry === 'object' && !Array.isArray(entry)
+      && (entry as Record<string, unknown>).sleepinessRate === undefined)
+      ? { ...(entry as Record<string, unknown>), sleepinessRate: 0 }
+      : entry;
+    const v = validateEntry(candidate, false);
     if (v.ok) {
       out.push(v.entry);
       if (out.length >= 200) break;
@@ -244,11 +250,12 @@ export function validateEntry(entry: unknown, partial = false, opts: ValidateEnt
       }
     }
   }
-  if (has('sleepinessTarget')) {
-    const n = Number(e.sleepinessTarget);
-    if (!Number.isFinite(n) || n < 0 || n > 100) problems.push('sleepinessTarget must be in 0..100');
-    else result.sleepinessTarget = Math.round(n * 100) / 100;
-  }
+  // Sleepiness rate is mandatory on add: positive → limit 100, negative → limit 0, zero holds.
+  if (has('sleepinessRate')) {
+    const n = Number(e.sleepinessRate);
+    if (!Number.isFinite(n) || n < -1 || n > 1) problems.push('sleepinessRate must be in -1..1');
+    else result.sleepinessRate = Math.round(n * 1000) / 1000;
+  } else if (!partial) problems.push('Missing sleepinessRate');
   if (has('tauHours')) {
     const n = Number(e.tauHours);
     if (!Number.isFinite(n) || n < 0.1 || n > 720) problems.push('tauHours must be in 0.1..720');

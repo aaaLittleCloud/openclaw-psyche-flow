@@ -24,10 +24,10 @@ test('manifest: scheduleItems schema fields', () => {
   const item = manifest.configSchema.properties.scheduleItems.items;
   assert.equal(item.additionalProperties, false);
   assert.deepEqual(Object.keys(item.properties).sort(),
-    ['date', 'emotionTargets', 'end', 'id', 'note', 'sleepinessTarget', 'start', 'tauHours', 'title', 'weekday'].sort());
+    ['date', 'emotionTargets', 'end', 'id', 'note', 'sleepinessRate', 'start', 'tauHours', 'title', 'weekday'].sort());
   assert.ok(!item.required.includes('type'), 'type is not a schedule field');
-  for (const field of ['title', 'start', 'end']) {
-    assert.ok(item.required.includes(field), `${field} must remain required`);
+  for (const field of ['title', 'start', 'end', 'sleepinessRate']) {
+    assert.ok(item.required.includes(field), `${field} must be required`);
   }
 });
 
@@ -36,6 +36,9 @@ test('manifest: config schema exposes only the current fields', () => {
   assert.deepEqual(Object.keys(manifest.configSchema.properties.emotions.properties), ['categories']);
   const catProps = manifest.configSchema.properties.emotions.properties.categories.items.properties;
   assert.deepEqual(Object.keys(catProps), ['id', 'halfLifeHours'], 'emotion display name is not configurable');
+  assert.equal('budgetChars' in manifest.configSchema.properties, false, 'numeric budget removed');
+  assert.deepEqual(manifest.configSchema.properties.injectionMode.enum, ['lean', 'standard', 'max']);
+  assert.equal(manifest.configSchema.properties.injectionMode.default, 'standard');
 });
 
 test('manifest: random events keep cooldown, one-day duration cap and one-shot deltas', () => {

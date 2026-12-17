@@ -3,6 +3,7 @@ import entry from "../dist/index.js";
 
 const hooks = [];
 const tools = [];
+const commands = [];
 const keyedStores = [];
 const logs = [];
 let disposeFn = null;
@@ -35,6 +36,7 @@ const api = {
       tools.push(tool);
     }
   },
+  registerCommand: (command) => { commands.push(command); },
   runtime: {
     state: {
       openKeyedStoreV2: (opts) => {
@@ -82,6 +84,7 @@ let cliMetaOk = false;
 const names = tools.map((t) => t.name).sort();
 console.log("hooks:", hooks.map((h) => h.name).join(", "));
 console.log("tools:", names.join(", "));
+console.log("commands:", commands.map((c) => c.name).join(", "));
 console.log("keyedStores:", keyedStores.map((s) => `${s.namespace}/${s.maxEntries}`).join(", "));
 
 const expectHooks = ["before_prompt_build", "agent_end"];
@@ -119,6 +122,7 @@ const ctx = {
 let injectOk = false;
 let endOk = false;
 let toolOk = false;
+let commandOk = false;
 try {
   const result = await beforeBuild.handler({ prompt: "hi", messages: [] }, ctx);
   // Must NOT return systemPrompt (it would replace the host's system prompt, dropping AGENTS.md etc.).
@@ -138,6 +142,15 @@ try {
   const toolRes = await configQuery.execute("c1", {});
   toolOk = !!(toolRes && toolRes.details && toolRes.details.ok === true);
   console.log("tool psyche_config_query summary:", toolRes?.details?.summary);
+
+  // Command smoke: invoke /psyche and /psyche verbose, confirm both return text.
+  const psyche = commands.find((c) => c.name === "psyche");
+  const cmdRes = await psyche.handler({ agentId: "main", sessionKey: "agent:main", args: "" });
+  const verboseRes = await psyche.handler({ agentId: "main", sessionKey: "agent:main", args: "verbose" });
+  commandOk = !!(cmdRes && typeof cmdRes.text === "string" && cmdRes.text.length > 0)
+    && !!(verboseRes && typeof verboseRes.text === "string" && verboseRes.text.includes("detailed state"));
+  console.log("command /psyche preview:", JSON.stringify(cmdRes?.text).slice(0, 100));
+  console.log("command /psyche verbose preview:", JSON.stringify(verboseRes?.text).slice(0, 100));
 } catch (error) {
   console.error("RUNTIME SMOKE: hook/tool invocation threw", error);
 }
@@ -147,10 +160,11 @@ const logLevels = [...new Set(logs.map(([level]) => level))];
 const logOk = logLevels.includes("debug") && logLevels.includes("info");
 console.log("log levels:", logLevels.join(", "));
 
-if (hooksOk && toolsOk && storeOk && injectOk && endOk && toolOk && cliMetaOk && disposeOk && logOk) {
+const commandRegOk = commands.some((c) => c.name === "psyche");
+if (hooksOk && toolsOk && storeOk && injectOk && endOk && toolOk && commandRegOk && commandOk && cliMetaOk && disposeOk && logOk) {
   console.log("SMOKE: PASS");
   process.exit(0);
 } else {
-  console.error("SMOKE: FAIL", { hooksOk, toolsOk, storeOk, injectOk, endOk, toolOk, cliMetaOk, disposeOk, logOk });
+  console.error("SMOKE: FAIL", { hooksOk, toolsOk, storeOk, injectOk, endOk, toolOk, commandRegOk, commandOk, cliMetaOk, disposeOk, logOk });
   process.exit(1);
 }

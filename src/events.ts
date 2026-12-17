@@ -13,12 +13,9 @@
 import crypto from 'node:crypto';
 import { clamp, num, sanitizeInlineText } from './utils.js';
 import { timeInZone } from './schedule.js';
-import { normalizeEmotions, EMOTION_IDS } from './emotions.js';
+import { DELTA_IDS } from './emotions.js';
+import { applyMoodDeltas } from './mood-math.js';
 import type { RandomEvent, RandomEventsConfigLike, AgentState, EmotionDelta } from './types.js';
-
-/** Per-emotion keys that accept a one-shot delta (all non-calm ids). */
-type DeltaId = keyof EmotionDelta;
-const DELTA_IDS: readonly DeltaId[] = EMOTION_IDS.filter((id): id is DeltaId => id !== 'calm');
 
 /** Sanitize an event's emotion delta: keep finite values for the 7 non-calm ids, clamp each to −1..1. */
 export function sanitizeEmotionDelta(raw: unknown): EmotionDelta {
@@ -278,9 +275,10 @@ export function validateEventGroups(events: unknown): EventGroupsValidation {
 
 /**
  * Record one event's occurrence: append its active effect (text + expiry) and apply its one-shot
- * deltas directly to the agent's emotion distribution and sleepiness. Emotion deltas are added to
- * the 7 non-calm shares and renormalized (calm takes the remainder); the sleepiness delta is added
- * to the current value, both clamped to their valid ranges.
+ * deltas. Emotion deltas go through the SAME path as psyche_feel — applyMoodDeltas applies tanh
+ * damping, caps at 3 emotions by |delta|, lets calm buffer the change, and projects onto the simplex.
+ * The sleepiness delta is still applied directly (clamped to 0..100): the model cannot write
+ * sleepiness via psyche_feel, but a scheduled event may nudge it once.
  */
 function applyEvent(st: AgentState, ev: RandomEvent, to: number): void {
   st.activeEffects.push({
@@ -294,14 +292,8 @@ function applyEvent(st: AgentState, ev: RandomEvent, to: number): void {
 
   const hasEmotionDelta = Object.keys(ev.emotionDelta ?? {}).some((k) => (ev.emotionDelta as EmotionDelta)[k as keyof EmotionDelta] !== 0);
   if (hasEmotionDelta) {
-    const base = st.emotions && typeof st.emotions === 'object' ? st.emotions : {};
-    const next: Record<string, number> = {};
-    for (const id of EMOTION_IDS) next[id] = Number((base as Record<string, unknown>)[id]) || 0;
-    for (const id of DELTA_IDS) {
-      const d = (ev.emotionDelta as EmotionDelta)[id];
-      if (typeof d === 'number' && Number.isFinite(d)) next[id] = Math.max(0, (next[id] ?? 0) + d);
-    }
-    st.emotions = normalizeEmotions(next);
+    // Identical semantics to psyche_feel: damping, top-3 cap, calm buffer, simplex projection.
+    st.emotions = applyMoodDeltas(st.emotions, ev.emotionDelta, 3).values;
     // A direct emotion change restarts the decay clock for the new distribution.
     st.updatedAt = to;
   }

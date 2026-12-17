@@ -11,6 +11,7 @@ import { authorizeInjection, type AgentContextLike } from "./src/whitelist.js";
 import { advanceAgentState } from "./src/advance.js";
 import { drainForReply } from "./src/energy.js";
 import { createTools } from "./src/tools.js";
+import { createPsycheCommand } from "./src/commands.js";
 import type { AgentState } from "./src/types.js";
 import { createLog } from "./src/log.js";
 
@@ -165,7 +166,12 @@ export default definePluginEntry({
         // workspace files (e.g. AGENTS.md). The behavioral instruction already lives inside the
         // dynamic block (renderInjection's instructionText), so appendContext is the only field needed.
         const dynamic = renderInjection(next, [...config.scheduleItems, ...next.scheduleItems], now, config);
-        log.debug(`before_prompt_build: appended ${[...dynamic].length} chars for agent ${key}`);
+        // buildInjection fails closed (returns '') when the guard itself cannot fit the budget.
+        if (dynamic === '') {
+          log.error(`before_prompt_build: guard exceeds the ${config.injectionMode} injection budget for agent ${key}; injecting empty context`);
+        } else {
+          log.debug(`before_prompt_build: appended ${[...dynamic].length} chars for agent ${key}`);
+        }
         return { appendContext: dynamic };
       });
 
@@ -212,7 +218,7 @@ export default definePluginEntry({
           await store.withAgentLock(key, async () => {
             const s = await store.get(key);
             const resolved = resolveAgentState(s, config);
-            // Drain by reply length; rate-based drift is gone (schedule targets only).
+            // Drain by reply length here; schedule-rate drift is applied in before_prompt_build.
             s.sleepiness = drainForReply(s, resolved.sleepinessCfg, [...assistantText].length);
             s.sleepinessAt = Math.max(now, s.sleepinessAt ?? now);
             await store.set(key, s);
@@ -241,7 +247,12 @@ export default definePluginEntry({
         ((toolContext: AgentContextLike) => createTools(deps, toolContext)) as never,
         { optional: false },
       );
-      log.info("registration complete: stores opened, hooks and tools registered");
+
+      // 6. User-facing slash command /psyche (status / verbose / mood / mood reset / schedule / help).
+      // The host handles provenance/authorization at the command layer (requireAuth); the handler
+      // applies the same whitelist gate as tools.
+      api.registerCommand(createPsycheCommand({ store, getConfig: () => config }) as never);
+      log.info("registration complete: stores opened, hooks, tools and /psyche command registered");
     } catch (error) {
       log.error(`registration failed; plugin stays dormant: ${errText(error)}`);
     }

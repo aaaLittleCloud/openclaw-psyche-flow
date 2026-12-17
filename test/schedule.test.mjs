@@ -9,60 +9,71 @@ const TZ = 'Asia/Shanghai';
 // 2026-12-01 is Tuesday; Asia/Shanghai = UTC+8 (no DST).
 const TUE_1803 = Date.UTC(2026, 11, 1, 10, 3, 28);
 const at = (d, hh, mm = 0) => Date.UTC(2026, 11, d, hh - 8, mm);
+const RATE = 0; // sleepinessRate is mandatory on every entry
 
-const sleepItem = () => ({ id: 's1', title: 'Sleep', weekday: 2, start: '23:30', end: '07:30', type: 'sleep', note: '' });
-const dinnerItem = () => ({ id: 'd1', title: 'Dinner', weekday: 2, start: '18:30', end: '19:00', type: 'normal', note: '' });
+const sleepItem = () => ({ id: 's1', title: 'Sleep', weekday: 2, start: '23:30', end: '07:30', sleepinessRate: -0.5, note: '' });
+const dinnerItem = () => ({ id: 'd1', title: 'Dinner', weekday: 2, start: '18:30', end: '19:00', sleepinessRate: RATE, note: '' });
+const base = (extra) => ({ title: 'x', weekday: 2, start: '09:00', end: '10:00', sleepinessRate: RATE, ...extra });
+
+test('validateEntry: sleepinessRate required on add, optional on partial update, clamped to -1..1', () => {
+  const missing = validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '10:00' });
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /Missing sleepinessRate/);
+  assert.equal(validateEntry(base()).ok, true);
+  assert.equal(validateEntry(base({ sleepinessRate: -1 })).ok, true);
+  assert.equal(validateEntry(base({ sleepinessRate: 1 })).ok, true);
+  assert.equal(validateEntry(base({ sleepinessRate: -1.5 })).ok, false);
+  assert.equal(validateEntry(base({ sleepinessRate: 2 })).ok, false);
+  const p = validateEntry({ id: 'abc' }, true);
+  assert.equal(p.ok, true, 'partial update need not repeat sleepinessRate');
+  assert.deepEqual(p.entry, { id: 'abc' });
+});
 
 test('validateEntry: weekday/date both empty or both set are invalid', () => {
-  assert.equal(validateEntry({ title: 'x', start: '09:00', end: '10:00' }).ok, false);
-  const both = validateEntry({ title: 'x', weekday: 2, date: '2026-12-01', start: '09:00', end: '10:00' });
+  assert.equal(validateEntry({ title: 'x', start: '09:00', end: '10:00', sleepinessRate: RATE }).ok, false);
+  const both = validateEntry(base({ date: '2026-12-01' }));
   assert.equal(both.ok, false);
   assert.match(both.error, /mutually exclusive/);
 });
 
 test('validateEntry: weekday/date/start/end format errors all rejected', () => {
-  assert.equal(validateEntry({ title: 'x', weekday: 0, start: '09:00', end: '10:00' }).ok, false);
-  assert.equal(validateEntry({ title: 'x', weekday: 8, start: '09:00', end: '10:00' }).ok, false);
-  assert.equal(validateEntry({ title: 'x', weekday: 1.5, start: '09:00', end: '10:00' }).ok, false);
-  assert.equal(validateEntry({ title: 'x', date: '2026-02-30', start: '09:00', end: '10:00' }).ok, false);
-  assert.equal(validateEntry({ title: 'x', date: 'abc', start: '09:00', end: '10:00' }).ok, false);
-  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '25:00', end: '10:00' }).ok, false);
-  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '9:00' }).ok, false);
+  assert.equal(validateEntry({ title: 'x', weekday: 0, start: '09:00', end: '10:00', sleepinessRate: RATE }).ok, false);
+  assert.equal(validateEntry({ title: 'x', weekday: 8, start: '09:00', end: '10:00', sleepinessRate: RATE }).ok, false);
+  assert.equal(validateEntry({ title: 'x', weekday: 1.5, start: '09:00', end: '10:00', sleepinessRate: RATE }).ok, false);
+  assert.equal(validateEntry({ title: 'x', date: '2026-02-30', start: '09:00', end: '10:00', sleepinessRate: RATE }).ok, false);
+  assert.equal(validateEntry({ title: 'x', date: 'abc', start: '09:00', end: '10:00', sleepinessRate: RATE }).ok, false);
+  assert.equal(validateEntry(base({ start: '25:00' })).ok, false);
+  assert.equal(validateEntry(base({ end: '9:00' })).ok, false);
 });
 
 test('validateEntry: cross-midnight (start>end) valid for any entry, start=end always invalid', () => {
-  // start>end means the entry crosses midnight.
-  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '22:00', end: '21:00' }).ok, true);
-  const cross = validateEntry({ title: 'Sleep', weekday: 2, start: '23:30', end: '07:30' });
+  assert.equal(validateEntry(base({ start: '22:00', end: '21:00' })).ok, true);
+  const cross = validateEntry(base({ title: 'Sleep', start: '23:30', end: '07:30' }));
   assert.equal(cross.ok, true);
   assert.equal(cross.entry.start, '23:30');
   assert.equal(cross.entry.end, '07:30');
-  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '09:00' }).ok, false);
+  assert.equal(validateEntry(base({ start: '09:00', end: '09:00' })).ok, false);
 });
 
 test('validateEntry: title/note/partial semantics (no schedule type)', () => {
-  assert.equal(validateEntry({ title: 'y'.repeat(101), weekday: 2, start: '09:00', end: '10:00' }).ok, false);
-  assert.equal(validateEntry({ title: 'x', weekday: 2, start: '09:00', end: '10:00', note: 'n'.repeat(201) }).ok, false);
-  const v = validateEntry({ title: '  Dinner ', weekday: 2, start: '18:30', end: '19:00' });
+  assert.equal(validateEntry(base({ title: 'y'.repeat(101) })).ok, false);
+  assert.equal(validateEntry(base({ title: 'x', note: 'n'.repeat(201) })).ok, false);
+  const v = validateEntry(base({ title: '  Dinner ', start: '18:30', end: '19:00' }));
   assert.equal(v.ok, true);
   assert.equal(v.entry.note, '');
   assert.equal(v.entry.title, 'Dinner');
   assert.equal('type' in v.entry, false, 'no type field on a validated entry');
   assert.equal(validateEntry({ title: 'x' }, true).ok, false);
-  const p = validateEntry({ id: 'abc' }, true);
-  assert.equal(p.ok, true);
-  assert.deepEqual(p.entry, { id: 'abc' });
   assert.equal(validateEntry(null).ok, false);
   assert.equal(validateEntry(5).ok, false);
   assert.equal(validateEntry([1]).ok, false);
 });
 
 test('validateEntry: unknown `type` key is ignored and stripped', () => {
-  const withType = validateEntry({ title: 'Dinner', weekday: 2, start: '18:30', end: '19:00', type: 'work' });
+  const withType = validateEntry(base({ title: 'Dinner', start: '18:30', end: '19:00', type: 'work' }));
   assert.equal(withType.ok, true);
   assert.equal('type' in withType.entry, false);
-  const without = validateEntry({ title: 'Dinner', weekday: 2, start: '18:30', end: '19:00' });
-  assert.equal(without.ok, true, 'no type required');
+  assert.equal(validateEntry(base({ title: 'Dinner', start: '18:30', end: '19:00' })).ok, true, 'no type required');
 });
 
 test('sanitizeScheduleItems: drops invalid, keeps valid, ≤200 truncation', () => {
@@ -71,12 +82,12 @@ test('sanitizeScheduleItems: drops invalid, keeps valid, ≤200 truncation', () 
   assert.equal(out.length, 2);
   assert.equal(out[0].id, 's1');
   assert.equal(out[1].id, 'd2');
-  const many = Array.from({ length: 250 }, (_, i) => ({ title: `t${i}`, weekday: 2, start: '09:00', end: '10:00' }));
+  const many = Array.from({ length: 250 }, (_, i) => base({ title: `t${i}` }));
   assert.equal(sanitizeScheduleItems(many).length, 200);
 });
 
 test('applySchedule: add generates uuid / update merges / remove deletes', () => {
-  const r1 = applySchedule([], 'add', [{ title: 'Dinner', weekday: 2, start: '18:30', end: '19:00', type: 'normal' }]);
+  const r1 = applySchedule([], 'add', [{ title: 'Dinner', weekday: 2, start: '18:30', end: '19:00', sleepinessRate: RATE, type: 'normal' }]);
   assert.equal(r1.changed, 1);
   assert.deepEqual(r1.errors, []);
   assert.match(r1.items[0].id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
@@ -89,7 +100,6 @@ test('applySchedule: add generates uuid / update merges / remove deletes', () =>
   assert.equal(r2.items[0].start, '21:00');
   assert.equal(r2.items[0].end, '21:30');
 
-  // start>end is valid (cross-midnight), so this update lands; an invalid HH:mm is rejected.
   const r3 = applySchedule(r2.items, 'update', [{ id, end: '25:00' }]);
   assert.equal(r3.changed, 0);
   assert.equal(r3.errors.length, 1);
@@ -100,7 +110,11 @@ test('applySchedule: add generates uuid / update merges / remove deletes', () =>
 });
 
 test('applySchedule: processes one by one without abort, errors go to errors, unknown action errors', () => {
-  const r = applySchedule([], 'add', [{ title: 'a', weekday: 2, start: '09:00', end: '10:00', type: 'normal' }, { title: '' }, { title: 'b', weekday: 3, start: '09:00', end: '10:00', type: 'normal' }]);
+  const r = applySchedule([], 'add', [
+    { title: 'a', weekday: 2, start: '09:00', end: '10:00', sleepinessRate: RATE, type: 'normal' },
+    { title: '' },
+    { title: 'b', weekday: 3, start: '09:00', end: '10:00', sleepinessRate: RATE, type: 'normal' },
+  ]);
   assert.equal(r.changed, 2);
   assert.equal(r.errors.length, 1);
   assert.equal(r.items.length, 2);
@@ -121,25 +135,20 @@ test('timeInZone: timezone conversion, weekday/dateISO/hhmm/weekday name', () =>
 });
 
 test('timeInZone: cached formatters stay correct across interleaved timezones and invalid zones', () => {
-  // Same instant rendered in two valid zones back-to-back must not contaminate each other's cache entry.
   const sh = timeInZone(TUE_1803, 'Asia/Shanghai');
   const ny = timeInZone(TUE_1803, 'America/New_York');
   assert.deepEqual(sh, { weekday: 2, hours: 18, minutes: 3, hhmm: '18:03', dateISO: '2026-12-01', weekdayName: 'Tuesday' });
   assert.equal(ny.dateISO, '2026-12-01');
-  assert.notEqual(ny.hhmm, sh.hhmm); // different wall-clock hour in a different zone
+  assert.notEqual(ny.hhmm, sh.hhmm);
 
-  // Repeated calls must be stable (cached formatter reused, not mutated).
   assert.deepEqual(timeInZone(TUE_1803, 'Asia/Shanghai'), sh);
-  assert.deepEqual(timeInZone(TUE_1803, 'America/New_York'), ny);
 
-  // Invalid zone falls back to the system timezone: cached repeatedly, still a well-formed result.
   const bad1 = timeInZone(TUE_1803, 'Bad/Zone');
   const bad2 = timeInZone(TUE_1803, 'Bad/Zone');
   assert.deepEqual(bad1, bad2);
   assert.match(bad1.hhmm, /^\d{2}:\d{2}$/);
   assert.match(bad1.dateISO, /^\d{4}-\d{2}-\d{2}$/);
 
-  // Non-string / empty timezone inputs take the same fallback path as before.
   for (const z of ['', '   ', 123, null, undefined]) {
     const r = timeInZone(TUE_1803, z);
     assert.match(r.hhmm, /^\d{2}:\d{2}$/);
@@ -158,11 +167,11 @@ test('currentActivity: start inclusive end exclusive, cross-midnight sleep count
 });
 
 test('currentActivity: date entry only on its day; same time multiple takes earliest start', () => {
-  const dateItem = { id: 'd', title: 'Date', date: '2026-12-02', start: '10:00', end: '11:00', type: 'normal', note: '' };
+  const dateItem = { id: 'd', title: 'Date', date: '2026-12-02', start: '10:00', end: '11:00', sleepinessRate: RATE, note: '' };
   assert.equal(currentActivity([dateItem], at(2, 10, 30), TZ).kind, 'item');
   assert.equal(currentActivity([dateItem], at(3, 10, 30), TZ).kind, 'free');
-  const early = { id: 'e', title: 'Morning meeting', weekday: 2, start: '09:30', end: '10:30', type: 'normal', note: '' };
-  const late = { id: 'l', title: 'Later', weekday: 2, start: '10:00', end: '11:00', type: 'normal', note: '' };
+  const early = { id: 'e', title: 'Morning meeting', weekday: 2, start: '09:30', end: '10:30', sleepinessRate: RATE, note: '' };
+  const late = { id: 'l', title: 'Later', weekday: 2, start: '10:00', end: '11:00', sleepinessRate: RATE, note: '' };
   const ca = currentActivity([late, early], at(1, 10, 15), TZ);
   assert.equal(ca.kind, 'item');
   assert.equal(ca.item.id, 'e');
@@ -170,12 +179,12 @@ test('currentActivity: date entry only on its day; same time multiple takes earl
 
 test("upcoming: today's remainder + future sorted by time, correct labels, count limit", () => {
   const items = [
-    { id: 'mtg', title: 'Morning meeting', weekday: 3, start: '09:00', end: '10:00', type: 'normal', note: '' },
+    { id: 'mtg', title: 'Morning meeting', weekday: 3, start: '09:00', end: '10:00', sleepinessRate: RATE, note: '' },
     dinnerItem(),
     sleepItem(),
-    { id: 'gym', title: 'Workout', weekday: 5, start: '20:00', end: '21:00', type: 'normal', note: '' },
-    { id: 'trip', title: 'Trip', date: '2026-12-15', start: '08:00', end: '12:00', type: 'normal', note: '' },
-    { id: 'old', title: 'Finished', weekday: 2, start: '08:00', end: '09:00', type: 'normal', note: '' },
+    { id: 'gym', title: 'Workout', weekday: 5, start: '20:00', end: '21:00', sleepinessRate: RATE, note: '' },
+    { id: 'trip', title: 'Trip', date: '2026-12-15', start: '08:00', end: '12:00', sleepinessRate: RATE, note: '' },
+    { id: 'old', title: 'Finished', weekday: 2, start: '08:00', end: '09:00', sleepinessRate: RATE, note: '' },
   ];
   const up = upcoming(items, TUE_1803, TZ, 5);
   assert.deepEqual(up.map((u) => [u.label, u.item.id]), [
@@ -210,9 +219,9 @@ test('formatScheduleText: today grouping + in-progress highlight', () => {
 test('formatScheduleText: week groups by day, empty returns "No schedule entries.", all groups', () => {
   const items = [
     dinnerItem(), sleepItem(),
-    { id: 'mtg', title: 'Morning meeting', weekday: 3, start: '09:00', end: '10:00', type: 'normal', note: '' },
-    { id: 'gym', title: 'Workout', weekday: 5, start: '20:00', end: '21:00', type: 'normal', note: '' },
-    { id: 'trip', title: 'Trip', date: '2026-12-15', start: '08:00', end: '12:00', type: 'normal', note: '' },
+    { id: 'mtg', title: 'Morning meeting', weekday: 3, start: '09:00', end: '10:00', sleepinessRate: RATE, note: '' },
+    { id: 'gym', title: 'Workout', weekday: 5, start: '20:00', end: '21:00', sleepinessRate: RATE, note: '' },
+    { id: 'trip', title: 'Trip', date: '2026-12-15', start: '08:00', end: '12:00', sleepinessRate: RATE, note: '' },
   ];
   const week = formatScheduleText(items, 'week', TUE_1803, TZ);
   assert.match(week, /\[Today\]/);
@@ -236,7 +245,7 @@ const localDateStr = (plusDays) => {
 };
 
 test('validateEntry: date range — yesterday rejected, today and today+365 pass, today+366 rejected', () => {
-  const entry = (date) => ({ title: 'x', date, start: '09:00', end: '10:00', type: 'normal' });
+  const entry = (date) => ({ title: 'x', date, start: '09:00', end: '10:00', sleepinessRate: RATE });
   const yesterday = validateEntry(entry(localDateStr(-1)), false, { now: localNoon });
   assert.equal(yesterday.ok, false);
   assert.match(yesterday.error, /Date must be within today to one year ahead/);
@@ -248,18 +257,18 @@ test('validateEntry: date range — yesterday rejected, today and today+365 pass
 });
 
 test('validateEntry: opts.now omitted, weekday not range-limited', () => {
-  assert.equal(validateEntry({ title: 'x', date: '1999-01-01', start: '09:00', end: '10:00', type: 'normal' }).ok, true);
-  assert.equal(validateEntry({ title: 'x', weekday: 3, start: '09:00', end: '10:00', type: 'normal' }, false, { now: localNoon }).ok, true);
+  assert.equal(validateEntry({ title: 'x', date: '1999-01-01', start: '09:00', end: '10:00', sleepinessRate: RATE }).ok, true);
+  assert.equal(validateEntry(base({ weekday: 3 }), false, { now: localNoon }).ok, true);
   assert.equal(validateEntry({ id: 'a', date: '1999-01-01' }, true, { now: localNoon }).ok, false);
   assert.equal(validateEntry({ id: 'a', title: 'y' }, true, { now: localNoon }).ok, true);
-  assert.equal(validateEntry({ title: 'x', date: localDateStr(0), start: '09:00', end: '10:00', type: 'normal' }, false, null).ok, true);
-  assert.equal(validateEntry({ title: 'x', date: localDateStr(0), start: '09:00', end: '10:00', type: 'normal' }, false, { now: NaN }).ok, true);
+  assert.equal(validateEntry({ title: 'x', date: localDateStr(0), start: '09:00', end: '10:00', sleepinessRate: RATE }, false, null).ok, true);
+  assert.equal(validateEntry({ title: 'x', date: localDateStr(0), start: '09:00', end: '10:00', sleepinessRate: RATE }, false, { now: NaN }).ok, true);
 });
 
 test('sanitizeScheduleItems ignores and strips unknown `type` keys', () => {
   const out = sanitizeScheduleItems([
-    { id: 'a', title: 'A', weekday: 2, start: '09:00', end: '10:00', type: 'work', note: '' },
-    { id: 'b', title: 'B', weekday: 3, start: '22:00', end: '06:00', type: 'sleeping', note: '' },
+    { id: 'a', title: 'A', weekday: 2, start: '09:00', end: '10:00', sleepinessRate: RATE, type: 'work', note: '' },
+    { id: 'b', title: 'B', weekday: 3, start: '22:00', end: '06:00', sleepinessRate: RATE, type: 'sleeping', note: '' },
   ]);
   assert.equal(out.length, 2);
   assert.equal('type' in out[0], false);
@@ -276,14 +285,14 @@ test('formatItem: no type label for any schedule type', () => {
 
 test('formatScheduleText: entries carry no type label', () => {
   const out = formatScheduleText(
-    [{ id: 'w1', title: 'Meeting', weekday: 2, start: '18:30', end: '19:00', type: 'work', note: '' }],
+    [{ id: 'w1', title: 'Meeting', weekday: 2, start: '18:30', end: '19:00', sleepinessRate: RATE, type: 'work', note: '' }],
     'today', TUE_1803, TZ,
   );
   assert.equal(out, '[Today]\n- "Meeting" 18:30-19:00');
 });
 
 test('validateEntry: emotionTargets ≤3 and total ≤1', () => {
-  const entry = (emotionTargets) => ({ title: 'Mood', weekday: 2, start: '09:00', end: '10:00', emotionTargets });
+  const entry = (emotionTargets) => ({ title: 'Mood', weekday: 2, start: '09:00', end: '10:00', sleepinessRate: RATE, emotionTargets });
   const ok = validateEntry(entry({ joy: 0.5, anger: 0.5 }));
   assert.equal(ok.ok, true);
   assert.deepEqual(ok.entry.emotionTargets, { joy: 0.5, anger: 0.5 });

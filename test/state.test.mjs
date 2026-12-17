@@ -4,7 +4,7 @@ import { defaultAgentState, sanitizeAgentState, resolveAgentState } from '../src
 import { resolveConfig } from '../src/config.ts';
 
 const CONFIG_FIELDS = [
-  'sleepinessCfg', 'timezone', 'budgetChars', 'refreshMinutes',
+  'sleepinessCfg', 'timezone', 'refreshMinutes',
   'emotionCategories', 'randomEvents', 'randomEventsEnabled', 'voiceOutput',
 ];
 
@@ -48,7 +48,6 @@ test('sanitizeAgentState: keeps and cleans explicit overrides; invalid scalar re
   const raw = {
     ...defaultAgentState('s1'),
     timezone: 'UTC',
-    budgetChars: 3000,
     voiceOutput: true,
     randomEventsEnabled: false,
     // invalid scalar: should revert to unset
@@ -56,7 +55,6 @@ test('sanitizeAgentState: keeps and cleans explicit overrides; invalid scalar re
   };
   const cleaned = sanitizeAgentState(raw);
   assert.equal(cleaned.timezone, 'UTC');
-  assert.equal(cleaned.budgetChars, 3000);
   assert.equal(cleaned.voiceOutput, true);
   assert.equal(cleaned.randomEventsEnabled, false);
   assert.equal(cleaned.refreshMinutes, undefined, 'invalid refreshMinutes should revert to unset');
@@ -75,19 +73,22 @@ test('sanitizeAgentState: unknown fields are dropped from persisted state', () =
     ...defaultAgentState('s1'),
     bogusRate: 999,
     bogusGrowth: { joy: 0.5, calm: 0.9 },
+    budgetChars: 3000, // legacy field: ignored, never resurrected
   };
   const cleaned = sanitizeAgentState(raw);
   assert.equal('bogusRate' in cleaned, false);
   assert.equal('bogusGrowth' in cleaned, false);
+  assert.equal('budgetChars' in cleaned, false);
   assert.ok(Math.abs(Object.values(cleaned.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-9);
 });
 
 test('resolveAgentState: unset fields fall back to global, explicit override wins', () => {
-  const cfg = resolveConfig({ timezone: 'UTC', budgetChars: 2000, voiceOutput: true });
+  const cfg = resolveConfig({ timezone: 'UTC', injectionMode: 'max', voiceOutput: true });
   const s = defaultAgentState('s1', cfg);
   const r = resolveAgentState(s, cfg);
   assert.equal(r.timezone, 'UTC');
-  assert.equal(r.budgetChars, 2000);
+  assert.equal('injectionMode' in r, false, 'injectionMode is global-only, never an agent field');
+  assert.equal(cfg.injectionMode, 'max');
   assert.equal(r.voiceOutput, true);
   assert.equal(r.sleepinessCfg.drainPerReplyChar, 0.01);
 
@@ -97,7 +98,7 @@ test('resolveAgentState: unset fields fall back to global, explicit override win
   const r2 = resolveAgentState(s, cfg);
   assert.equal(r2.timezone, 'Asia/Shanghai');
   assert.equal(r2.voiceOutput, false);
-  assert.equal(r2.budgetChars, 2000, 'unoverridden fields still fall back to global');
+  assert.equal('injectionMode' in r2, false, 'injectionMode cannot be overridden by agent state');
 });
 
 test('resolveAgentState: does not mutate the input state (shallow copy)', () => {
@@ -138,16 +139,6 @@ test('sanitizeAgentState: unknown state fields are not retained', () => {
   assert.equal('bogusEpoch' in cleaned, false);
   assert.equal('bogusMood' in cleaned, false);
   assert.equal('bogusUpdate' in cleaned, false);
-});
-
-test('sanitizeAgentState: moodHistory cleaned newest-first and bounded to 10', () => {
-  const now = Date.now();
-  const history = Array.from({ length: 12 }, (_, i) => ({ at: now + i, reason: `r${i}` }));
-  history.push({ at: 0, reason: 'invalid' });
-  const cleaned = sanitizeAgentState({ ...defaultAgentState('s1'), moodHistory: history });
-  assert.equal(cleaned.moodHistory.length, 10);
-  assert.equal(cleaned.moodHistory[0].reason, 'r11', 'newest first');
-  assert.equal(cleaned.moodHistory.some((m) => m.reason === 'invalid'), false);
 });
 
 test('resolveAgentState: emotion categories fall back to global, overrides preserved', () => {

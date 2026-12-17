@@ -47,7 +47,7 @@ test('advanceAgentState: inside a slot, targeted emotion approaches target while
   const out = advanceAgentState(s, slotCfg, TUE_1803);
   // joy: targeted, 0.1 → toward 0.6 over 1h with tau=1 → 0.1+(0.6-0.1)(1-e^-1) ≈ 0.416
   assert.ok(out.emotions.joy > 0.35 && out.emotions.joy < 0.6, 'targeted joy moves toward target');
-  // sadness: untargeted, half-life 6h over 1h → 0.5·2^(-1/6) ≈ 0.446, must decay not freeze at 0.5
+  // sadness: untargeted, half-life 8h over 1h → 0.5·2^(-1/8) ≈ 0.458, must decay not freeze at 0.5
   assert.ok(out.emotions.sadness < 0.5, 'untargeted sadness must keep decaying inside the slot');
   assert.ok(out.emotions.sadness > 0.35, 'sadness decays by its own half-life, not to zero');
   assert.ok(Math.abs(Object.values(out.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-6);
@@ -62,27 +62,38 @@ test('advanceAgentState: without a schedule target, emotions decay over time (ca
   assert.ok(Math.abs(Object.values(out.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-6);
 });
 
-test('advanceAgentState: sleepiness holds outside slots, approaches schedule sleepinessTarget inside', () => {
-  const HOUR = 3600_000;
+test('advanceAgentState: sleepiness holds outside slots, follows schedule rate inside', () => {
   // No schedule → sleepiness holds steady regardless of the clock window.
   const s = baseState();
   s.sleepiness = 25;
   const out = advanceAgentState(s, cfg, TUE_1803);
-  assert.equal(out.sleepiness, 25, 'no schedule target → sleepiness holds');
+  assert.equal(out.sleepiness, 25, 'no active slot → sleepiness holds');
 
-  // Inside a slot with sleepinessTarget=10 from 30, tau=1h over 1h → 10+(30−10)·e^-1 ≈ 17.36
+  // Inside a slot with sleepinessRate=-1 from 30 over 1h → 30·e^-1 ≈ 11.04 (toward 0)
   const slotCfg = resolveConfig({
     timezone: TZ,
     scheduleItems: [{
       id: 'rest', title: 'Rest', weekday: 2, start: '18:00', end: '19:00', note: '',
-      sleepinessTarget: 10, tauHours: 1,
+      sleepinessRate: -1, tauHours: 1,
     }],
   });
   const n = baseState();
   n.sleepiness = 30;
   const outNight = advanceAgentState(n, slotCfg, TUE_1803);
-  assert.ok(outNight.sleepiness > 10 && outNight.sleepiness < 30, 'sleepiness should move toward target');
-  assert.ok(outNight.sleepiness < 20, 'should be past halfway with tau=1h over 1h');
+  assert.ok(outNight.sleepiness > 0 && outNight.sleepiness < 30, 'negative rate moves sleepiness toward 0');
+  assert.ok(outNight.sleepiness < 15, 'should be past halfway with |rate|=1 over 1h');
+
+  // A slot with rate=0 holds sleepiness even though a slot is active.
+  const holdCfg = resolveConfig({
+    timezone: TZ,
+    scheduleItems: [{
+      id: 'flat', title: 'Flat', weekday: 2, start: '18:00', end: '19:00', note: '',
+      sleepinessRate: 0,
+    }],
+  });
+  const h = baseState();
+  h.sleepiness = 30;
+  assert.equal(advanceAgentState(h, holdCfg, TUE_1803).sleepiness, 30, 'rate 0 holds inside slot');
 });
 
 test('advanceAgentState: dice roll uses agent-level randomEvents (records text+duration only, no numeric changes)', () => {

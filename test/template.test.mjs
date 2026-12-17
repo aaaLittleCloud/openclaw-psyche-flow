@@ -6,7 +6,6 @@ import { resolveConfig } from '../src/config.ts';
 test('template round-trip: template fields survive serialization, and do not include scheduleItems', () => {
   const cfg = resolveConfig({
     timezone: 'UTC',
-    budgetChars: 2000,
     refreshMinutes: 10,
     emotions: { categories: [{ id: 'joy', halfLifeHours: 2 }] },
     sleepinessCfg: { drainPerReplyChar: 0.05 },
@@ -24,7 +23,6 @@ test('template round-trip: template fields survive serialization, and do not inc
   });
   assert.ok(t2, 'valid template should be accepted');
   assert.equal(t2.timezone, 'UTC');
-  assert.equal(t2.budgetChars, 2000);
   assert.equal(t2.refreshMinutes, 10);
   assert.equal(t2.emotions.categories.find((c) => c.id === 'joy').halfLifeHours, 2);
   assert.equal(t2.sleepinessCfg.drainPerReplyChar, 0.05);
@@ -54,12 +52,13 @@ test('sanitizeScheduleState: non-object/invalid input → null, items cleaned', 
 });
 
 test('template merge: explicit admin config wins, persisted layer only fills unset fields (restore priority)', () => {
-  const pluginRaw = { whitelist: ['main'], allSessions: false, timezone: 'Asia/Shanghai' };
-  const persisted = sanitizeTemplateState({ timezone: 'UTC', budgetChars: 3000 });
+  const pluginRaw = { whitelist: ['main'], allSessions: false, timezone: 'Asia/Shanghai', injectionMode: 'max' };
+  const persisted = sanitizeTemplateState({ timezone: 'UTC', budgetChars: 3000, injectionMode: 'lean' });
   const merged = resolveConfig({ ...persisted, ...pluginRaw });
   assert.deepEqual(merged.whitelist, ['main']);
   assert.equal(merged.timezone, 'Asia/Shanghai', 'admin-explicit timezone should win over the persisted template');
-  assert.equal(merged.budgetChars, 3000, 'budgetChars not set by the admin is filled from the persisted template');
+  assert.equal(merged.injectionMode, 'max', 'injectionMode is global-only and cannot come from the persisted template');
+  assert.equal('budgetChars' in merged, false, 'legacy budgetChars is ignored');
 });
 
 test('sanitizeTemplateState: non-object/invalid input → null', () => {
@@ -69,14 +68,16 @@ test('sanitizeTemplateState: non-object/invalid input → null', () => {
   assert.equal(sanitizeTemplateState([]), null);
 });
 
-test('admin switches do not enter template persistence (whitelist/allSessions always from pluginConfig)', () => {
-  const cfg = resolveConfig({ whitelist: ['main'], allSessions: true, timezone: 'UTC' });
+test('admin switches do not enter template persistence (whitelist/allSessions/injectionMode always from pluginConfig)', () => {
+  const cfg = resolveConfig({ whitelist: ['main'], allSessions: true, injectionMode: 'lean', timezone: 'UTC' });
   const t = templateFromConfig(cfg);
   assert.equal('whitelist' in t, false, 'template should not contain whitelist');
   assert.equal('allSessions' in t, false, 'template should not contain allSessions');
-  const round = sanitizeTemplateState({ whitelist: ['evil'], allSessions: true, timezone: 'UTC' });
+  assert.equal('injectionMode' in t, false, 'template should not contain injectionMode');
+  const round = sanitizeTemplateState({ whitelist: ['evil'], allSessions: true, injectionMode: 'lean', timezone: 'UTC' });
   assert.equal('whitelist' in round, false, 'whitelist smuggled by a malicious template should also be stripped');
   assert.equal('allSessions' in round, false, 'allSessions smuggled by a malicious template should also be stripped');
+  assert.equal('injectionMode' in round, false, 'injectionMode smuggled by a malicious template should also be stripped');
 });
 
 test('voiceOutput does not enter template persistence (agent-level switch, scope=agent only)', () => {

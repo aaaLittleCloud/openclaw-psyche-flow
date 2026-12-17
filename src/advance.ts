@@ -4,13 +4,13 @@
  * Emotion and sleepiness are judged per-emotion, not per-slot:
  *  - Emotion shares with a target in the active slot approach that target exponentially; every other
  *    non-calm emotion keeps decaying by its own half-life (a slot does not freeze untargeted emotions).
- *  - Sleepiness approaches its scheduled target when the slot defines one and otherwise holds;
- *    random events may apply one-shot deltas, and reply drain is applied separately at agent_end.
+ *  - Sleepiness is driven by the active slot's signed rate (positive → 100, negative → 0) and holds
+ *    outside slots; random events may apply one-shot deltas, and reply drain is applied at agent_end.
  * Random events then roll (one-shot deltas) and active effects expire. All functions are pure.
  */
 import { advanceEmotions } from './emotions.js';
 import { approachEmotions, mergeEmotionRegimes } from './mood-math.js';
-import { approachSleepiness } from './energy.js';
+import { advanceSleepiness } from './energy.js';
 import { currentActivity } from './schedule.js';
 import { rollDailyEvents, expireEvents } from './events.js';
 import { resolveAgentState } from './state.js';
@@ -56,8 +56,7 @@ export function advanceAgentState(
   const act = currentActivity(items, now, resolved.timezone);
   const slot = act.kind === 'item' ? act.item : null;
   const emotionTargets = slot?.emotionTargets ?? null;
-  const hasSleepinessTarget = slot !== null
-    && slot.sleepinessTarget !== undefined && slot.sleepinessTarget !== null;
+  const sleepinessRate = slot?.sleepinessRate ?? 0;
   const tau = slot?.tauHours ?? 2;
 
   const emotions = advanceEmotionState(
@@ -65,9 +64,9 @@ export function advanceAgentState(
   );
 
   let sleepiness = state.sleepiness;
-  if (hasSleepinessTarget) {
+  if (slot) {
     const dtHours = now > state.sleepinessAt ? (now - state.sleepinessAt) / 3600e3 : 0;
-    sleepiness = approachSleepiness(state.sleepiness, slot!.sleepinessTarget, dtHours, tau);
+    sleepiness = advanceSleepiness(state.sleepiness, sleepinessRate, dtHours);
   }
 
   let next: AgentState = {

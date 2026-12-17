@@ -11,7 +11,7 @@ import { applySchedule, formatScheduleText, validateEntry } from './schedule.js'
 import {
   sanitizeEvents, validateEventGroups, parseCron, RESERVED_EVENT_IDS, sanitizeEmotionDelta, type RandomEvent,
 } from './events.js';
-import { resolveConfig, type ResolvedConfig } from './config.js';
+import { INJECTION_LIMITS, resolveConfig, type ResolvedConfig } from './config.js';
 import { applyMoodDeltas, displayShares } from './mood-math.js';
 import { advanceEmotionState } from './advance.js';
 import { currentActivity } from './schedule.js';
@@ -74,7 +74,8 @@ export interface AnyTool {
 /* ------------------------------------------------ Event entry validation */
 
 function describeEvent(ev: RandomEvent): string {
-  const emo = Object.entries(ev.emotionDelta ?? {}).filter(([, v]) => typeof v === 'number' && v !== 0);
+  const emo = Object.entries(ev.emotionDelta ?? {})
+    .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] !== 0);
   const delta = emo.length > 0 ? `, delta ${emo.map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v}`).join(' ')}` : '';
   const sleep = Number(ev.sleepinessDelta) !== 0 ? `, sleepiness ${Number(ev.sleepinessDelta) > 0 ? '+' : ''}${ev.sleepinessDelta}` : '';
   return `${ev.name} (id ${ev.id}, cron ${ev.cron}, probability ${Math.round(ev.probability * 100)}%, lasts ${ev.durationMinutes} min${delta}${sleep})`;
@@ -229,7 +230,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   const scheduleSet: AnyTool = {
     name: 'psyche_schedule_set',
     description:
-      "Manage routine entries (agent default; global = shared). date = one-off ≤1 year; weekday 1-7 = weekly; start>end crosses midnight. Active slots pull emotionTargets (≤3, 0..1, total ≤1) and sleepinessTarget (0..100) over tauHours (0.1..720, default 2); untargeted emotions keep their half-life, sleepiness holds. Mood changes: psyche_feel.",
+      "Manage routine entries (agent default; global = shared). date = one-off ≤1 year; weekday 1-7 = weekly; start>end crosses midnight. Each entry requires sleepinessRate (−1..1 per hour: negative → toward 0/awake, positive → toward 100/exhausted, 0 holds) applied while active. Active slots also pull emotionTargets (≤3, 0..1, total ≤1) over tauHours (0.1..720, default 2); untargeted emotions keep their half-life; outside slots sleepiness holds. Mood changes: psyche_feel.",
     parameters: {
       type: 'object',
       properties: {
@@ -256,10 +257,10 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
                 surprise: { type: 'number', minimum: 0, maximum: 1 },
                 contempt: { type: 'number', minimum: 0, maximum: 1 },
               }, additionalProperties: false },
-              sleepinessTarget: { type: 'number', minimum: 0, maximum: 100, description: 'Active-slot target 0..100' },
-              tauHours: { type: 'number', minimum: 0.1, maximum: 720, description: 'Approach time constant in hours (default 2)' },
+              sleepinessRate: { type: 'number', minimum: -1, maximum: 1, description: 'Required signed rate /hour: negative → 0, positive → 100, 0 holds' },
+              tauHours: { type: 'number', minimum: 0.1, maximum: 720, description: 'Emotion target time constant in hours (default 2)' },
             },
-            required: ['title', 'start', 'end'],
+            required: ['title', 'start', 'end', 'sleepinessRate'],
           },
         },
       },
@@ -357,7 +358,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_event_set */
   const eventSet: AnyTool = {
     name: 'psyche_event_set',
-    description: "Manage this agent's random events. cron: minute hour weekday date month (1=Mon…7=Sun; AND semantics; *, lists, ranges, steps). At each matching minute, probability (0..1) rolls a hit; exclusiveGroup probabilities must total ≤1. On hit, emotionDelta and sleepinessDelta apply once; text shows until next roll or durationMinutes.",
+    description: "Manage this agent's random events. cron: minute hour weekday date month (1=Mon…7=Sun; AND semantics; *, lists, ranges, steps). At each matching minute, probability (0..1) rolls a hit; exclusiveGroup probabilities must total ≤1. On hit, emotionDelta applies once with the same damping/top-3/calm-buffer rule as psyche_feel; sleepinessDelta applies directly; text shows until next roll or durationMinutes.",
     parameters: {
       type: 'object',
       properties: {
@@ -533,7 +534,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_set */
   const configSet: AnyTool = {
     name: 'psyche_config_set',
-    description: "Change settings. scope=agent (default) for this agent; scope=template for new-agent defaults. Patch keys: timezone, budgetChars, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, sleepiness (agent only), initialSleepiness (template only), voiceOutput (agent only). Use psyche_feel for mood, never for sleepiness; whitelist is user-managed.",
+    description: "Change settings. scope=agent (default) for this agent; scope=template for new-agent defaults. Patch keys: timezone, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, sleepiness (agent only), initialSleepiness (template only), voiceOutput (agent only). Use psyche_feel for mood, never for sleepiness; whitelist and injectionMode are user-managed in openclaw.json.",
     parameters: {
       type: 'object',
       properties: {
@@ -541,7 +542,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         patch: {
           type: 'object',
           additionalProperties: true,
-          description: 'Keys: timezone, budgetChars, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, sleepiness, initialSleepiness, voiceOutput; unknown keys reported',
+          description: 'Keys: timezone, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, sleepiness, initialSleepiness, voiceOutput; unknown keys reported',
         },
       },
       required: ['patch'],
@@ -555,7 +556,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           return fail('patch must be an object');
         }
         const scope = params.scope === 'template' ? 'template' : 'agent';
-        const allowed = ['timezone', 'budgetChars', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'initialSleepiness', 'sleepiness', 'voiceOutput'];
+        const allowed = ['timezone', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'initialSleepiness', 'sleepiness', 'voiceOutput'];
         const filtered: Record<string, unknown> = {};
         const ignored: string[] = [];
         for (const key of Object.keys(patch as Record<string, unknown>)) {
@@ -622,7 +623,6 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           const next = resolveConfig({ ...cfg, ...resolvedPatch });
           const changed: string[] = [];
           if ('timezone' in filtered) { st.timezone = next.timezone; changed.push('timezone'); }
-          if ('budgetChars' in filtered) { st.budgetChars = next.budgetChars; changed.push('budgetChars'); }
           if ('refreshMinutes' in filtered) { st.refreshMinutes = next.refreshMinutes; changed.push('refreshMinutes'); }
           if ('randomEventsEnabled' in filtered) { st.randomEventsEnabled = next.randomEventsEnabled; changed.push('randomEventsEnabled'); }
           if ('randomEvents' in filtered) { st.randomEvents = next.randomEvents; changed.push('randomEvents'); }
@@ -651,7 +651,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_query */
   const configQuery: AnyTool = {
     name: 'psyche_config_query',
-    description: "Inspect current settings: mood state, sleepiness sources, schedule targets, random events, voice, recent psyche_feel reports and whitelist status.",
+    description: "Inspect current settings: mood state, sleepiness sources, schedule rates/targets, random events, voice and whitelist status.",
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_toolCallId, _params) {
       try {
@@ -660,23 +660,12 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         if (!agent) return fail(NOT_WHITELISTED);
         const st = resolveAgentState(agent.state, cfg);
         const lines = [
-          `Timezone: ${st.timezone}; injection budget ${st.budgetChars} chars; time-label rounding ${st.refreshMinutes} min`,
+          `Timezone: ${st.timezone}; injection mode ${cfg.injectionMode} (${INJECTION_LIMITS[cfg.injectionMode]} chars, set in openclaw.json); time-label rounding ${st.refreshMinutes} min`,
           `Emotion state: instant changes are reported by you via psyche_feel; schedule targets drift emotions within their time slot`,
-          `Sleepiness: +${st.sleepinessCfg.drainPerReplyChar} per reply character; schedule targets drift it within their slot; psyche_feel never sets it`,
+          `Sleepiness: +${st.sleepinessCfg.drainPerReplyChar} per reply character; each slot's sleepinessRate drives it toward 100 (+)/0 (−) while active; psyche_feel never sets it`,
           `Random events: ${st.randomEventsEnabled ? 'on' : 'off'}, ${st.randomEvents.length} total`,
           `Voice output: ${st.voiceOutput ? 'on' : 'off'}`,
         ];
-        // Surface the recent emotion-change history (otherwise moodHistory is written but never read).
-        const moodRecent = agent.state.moodHistory.slice(0, 3);
-        const moodText = moodRecent.length > 0
-          ? moodRecent.map((m) => {
-              const when = Number.isFinite(m.at) && m.at > 0
-                ? new Date(m.at).toLocaleString('en-US', { timeZone: st.timezone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-                : '';
-              return when ? `${when} ${m.reason}` : m.reason;
-            }).join('; ')
-          : '(no records)';
-        lines.push(`Recent emotion changes: ${moodText}`);
         const wl = cfg.allSessions ? 'all agents' : `${cfg.whitelist.length} agents`;
         lines.push(`Whitelist: ${wl} (the whitelist can only be edited in openclaw.json)`);
         return ok(lines.join('\n'));
@@ -724,7 +713,6 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           const label: Record<string, string> = { emotions: 'Emotions', sleepiness: 'Sleepiness', schedule: 'Schedule', events: 'Random events', config: 'Config' };
           if (scope === 'emotions') {
             st.emotions = fresh.emotions;
-            st.moodHistory = fresh.moodHistory;
             // Emotions were reset to a brand-new distribution, so the decay clock starts fresh here.
             st.updatedAt = now;
           } else if (scope === 'sleepiness') {
@@ -739,7 +727,6 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           } else if (scope === 'config') {
             // Deleting config override fields reverts them to unset (reads fall back to the global config).
             delete st.timezone;
-            delete st.budgetChars;
             delete st.refreshMinutes;
             delete st.emotionCategories;
             delete st.sleepinessCfg;
@@ -818,8 +805,6 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
             .filter(([k, v]) => k !== 'calm' && Number(v) !== 0)
             .map(([k, v]) => `${k} ${Math.round(Number(v) * 100)}%`);
           const note = `Self-reported: ${parts.join(', ') || '(no change)'}${result.ignored > 0 ? ` (${result.ignored} emotion(s) ignored, limit 3)` : ''}`;
-          st.moodHistory.unshift({ at: now, reason: note });
-          if (st.moodHistory.length > 10) st.moodHistory = st.moodHistory.slice(0, 10);
           await store.set(agentId, st);
           return ok(`Recorded your inner state: ${result.applied} emotion(s) changed. ${note}`);
         });
