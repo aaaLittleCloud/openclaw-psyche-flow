@@ -1,11 +1,14 @@
-# PsycheFlow
+# PsycheFlow 0.5.9(旧版)
 
 [English](README.md) · 中文
+
+> [!WARNING]
+> **维护已停止。** 本分支保留最后一版 0.5.x 模型,作为轻量替代;不再进行功能更新或常规维护。持续维护版本请使用 1.0 线。
 
 一个 [OpenClaw](https://docs.openclaw.ai) 插件,为你的智能体赋予**鲜活的内心状态**——逐轮更新的情绪分布、困倦度、日程和 cron 随机事件——全部由智能体通过模型工具自主维护。
 
 > [!NOTE]
-> 版本:0.5.8。完整流水线——即时情绪增量、半衰期情绪衰减、厌恶按输出自动累积、日程驱动的困倦速率、cron 随机事件与一次性事件增量、语音/表情包发送配额提示、/psyche 命令——均有单元测试覆盖。
+> 版本:0.5.9。完整流水线——即时情绪增量、半衰期情绪衰减、厌恶按输出自动累积、日程驱动的困倦速率、cron 随机事件与一次性事件增量、语音/表情包发送配额提示、/psyche 命令——均有单元测试覆盖。
 
 ---
 
@@ -58,9 +61,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded 表示成功
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.5.8.tgz
+npm pack                       # → openclaw-psyche-flow-0.5.9.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.8.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.9.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```

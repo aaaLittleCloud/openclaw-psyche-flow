@@ -1,7 +1,7 @@
 {
   "id": "psyche-flow",
   "name": "PsycheFlow",
-  "description": "Living inner state for OpenClaw agents: emotions, sleepiness, a daily schedule and cron events, injected each turn and driven by eight model tools.",
+  "description": "Frozen legacy 0.5.x inner-state engine for OpenClaw agents as a lightweight alternative: emotions, sleepiness, a daily schedule and cron events, injected each turn and driven by eight model tools.",
   "categories": ["other"],
   "contracts": {
     "tools": [

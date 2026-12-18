@@ -1,13 +1,16 @@
-# PsycheFlow
+# PsycheFlow 0.5.9 (Legacy)
 
 English · [中文](README.zh-CN.md)
+
+> [!WARNING]
+> **Maintenance stopped.** This branch preserves the final 0.5.x model as a lightweight alternative. No feature work or routine maintenance is planned; use the 1.0 line for maintained development.
 
 An [OpenClaw](https://docs.openclaw.ai) plugin that gives your agent a **living inner state** — a
 per-turn emotion distribution, sleepiness, a daily schedule and cron random events — maintained
 by the agent through model tools.
 
 > [!NOTE]
-> Version: 0.5.8. The full pipeline — instant mood deltas, half-life emotion decay, automatic disgust accrual from output,
+> Version: 0.5.9. The full pipeline — instant mood deltas, half-life emotion decay, automatic disgust accrual from output,
 > schedule-driven sleepiness rates, cron random events, one-shot event deltas, voice/sticker send-quota hints and the /psyche
 > command — is unit-tested.
 
@@ -63,9 +66,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.5.8.tgz
+npm pack                       # → openclaw-psyche-flow-0.5.9.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.8.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.9.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
