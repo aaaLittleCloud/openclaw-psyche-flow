@@ -1,182 +1,135 @@
 /**
- * openclaw-psyche-flow — agent state: default factory + shape sanitization + config fallback resolution.
+ * PsycheFlow 1.0 — agent state factory + shape sanitization.
  *
- * Persona, memory and episodic data are handled by OpenClaw's SOUL.md / memory-core, not here.
- *
- * "Config-override" fields (sleepinessCfg / disgustCfg / timezone / refreshMinutes /
- * emotionCategories / randomEvents / randomEventsEnabled / voiceOutput / stickersOutput) default to
- * not persisted (unset); they are only written after an agent explicitly overrides them via
- * config_set scope=agent, and on read resolveAgentState(state, config) falls back to global values.
- * The sanitize functions never throw and never mutate their input.
+ * The persisted shape is version 2: dynamic model state lives in `core`, idempotency in `recentRuns`,
+ * and per-agent config in `overrides`. Version-1 records have no `core` and are treated as fresh agents.
+ * Never throws, never mutates input.
  */
 import crypto from 'node:crypto';
-import { clamp, sanitizeInlineText } from './utils.js';
-import {
-  DEFAULT_EMOTIONS, normalizeEmotions, sanitizeEmotionConfig,
-  type EmotionCategory,
-} from './emotions.js';
-import { sanitizeSleepinessCfg, type SleepinessCfg } from './energy.js';
-import { sanitizeDisgustCfg, type DisgustCfg } from './disgust.js';
+import { sanitizeInlineText } from './utils.js';
+import { sanitizeCore, initialCore } from './model/step.js';
+import { sanitizeDynamics } from './model/emotions.js';
+import { sanitizeSleepinessCfg } from './model/sleepiness.js';
+import { sanitizeIrritationCfg } from './model/irritation.js';
 import { sanitizeScheduleItems, isValidTimezone } from './schedule.js';
 import { sanitizeEvents } from './events.js';
 import type { ResolvedConfig } from './config.js';
-import type { AgentState, RandomEvent, ActiveEffect } from './types.js';
+import type { AgentState, AgentOverrides, ActiveEffect } from './types.js';
 
-/** Initial sleepiness (0 = fully awake; subsequent changes come from schedule rate, events and reply drain). */
-const DEFAULT_SLEEPINESS = 0;
+/** Capped FIFO for persisted run-id dedup. */
+export const MAX_RECENT_RUNS = 256;
 
-/**
- * Default agent-state factory (updatedAt/sleepinessAt share the same instant; emotions = fully calm,
- * no non-zero baseline). Contains only runtime fields; "config-override" fields are always unset and
- * fall back to global config on read. When config is given, a new agent inherits its template's
- * initial sleepiness (initialSleepiness) only — the emotion distribution always starts fully calm
- * (calm = 1, every other emotion 0); the agent's own schedule (scheduleItems) starts empty. Sleepiness
- * and emotions change only via instant deltas and half-life decay, never via a model-reported rate.
- */
+/** Fresh state for a new agent: neutral logits, zero pressure, template's initial sleepiness. */
 export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | null): AgentState {
-  const now = Date.now();
-  const cfg = config ?? null;
+  const initialSleepiness = config ? config.initialSleepiness : 0;
   return {
-    version: 1,
+    version: 2,
     agentId: String(agentId ?? ''),
-    updatedAt: now,
-    sleepiness: cfg ? cfg.initialSleepiness : DEFAULT_SLEEPINESS,
-    sleepinessAt: now,
-    emotions: DEFAULT_EMOTIONS(),
+    core: initialCore(undefined, initialSleepiness),
+    recentRuns: [],
     activeEffects: [],
     eventLastHit: {},
     eventLastMinute: {},
     scheduleItems: [],
+    overrides: {},
   };
 }
 
-/**
- * Sanitize agent state: fill missing structure with defaults, clamp invalid values; never throws,
- * never mutates input. "Config-override" fields are kept and sanitized only when explicitly present
- * on the original object, otherwise unset (fall back to global). Trimmed for the OpenClaw version:
- * persona / memories / episodic / episodes / dayDraft etc. are never retained.
- */
+function sanitizeOverrides(raw: unknown): AgentOverrides {
+  const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
+  const o: AgentOverrides = {};
+  if (r.dynamics !== undefined) o.dynamics = sanitizeDynamics(r.dynamics);
+  if (r.sleepinessCfg !== undefined) o.sleepinessCfg = sanitizeSleepinessCfg(r.sleepinessCfg);
+  if (r.irritationCfg !== undefined) o.irritationCfg = sanitizeIrritationCfg(r.irritationCfg);
+  if (r.timezone !== undefined && isValidTimezone(r.timezone)) o.timezone = String(r.timezone).trim();
+  if (r.refreshMinutes !== undefined && Number.isFinite(Number(r.refreshMinutes))) {
+    o.refreshMinutes = Math.round(Math.max(1, Math.min(60, Number(r.refreshMinutes))));
+  }
+  if (r.randomEvents !== undefined) o.randomEvents = sanitizeEvents(r.randomEvents);
+  if (typeof r.randomEventsEnabled === 'boolean') o.randomEventsEnabled = r.randomEventsEnabled;
+  if (typeof r.voiceOutput === 'boolean') o.voiceOutput = r.voiceOutput;
+  if (typeof r.stickersOutput === 'boolean') o.stickersOutput = r.stickersOutput;
+  return o;
+}
+
+function sanitizeNumberMap(raw: unknown, cap: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Object.keys(out).length >= cap) break;
+    const key = k.trim();
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const n = Number(v);
+    if (Number.isFinite(n)) out[key] = n;
+  }
+  return out;
+}
+
+/** Sanitize any stored value into a complete v2 AgentState; records without a core start fresh. */
 export function sanitizeAgentState(raw: unknown): AgentState {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
   const now = Date.now();
   const fallback = defaultAgentState(r.agentId ?? '');
+  // Only version-2 records carry the 1.0 core; anything else is hydrated as a new agent.
+  const coreRaw = r.version === 2 && r.core ? r.core : undefined;
+  const core = sanitizeCore(coreRaw, fallback.core.logits);
 
-  const sleepiness = Number.isFinite(Number(r.sleepiness))
-    ? clamp(Number(r.sleepiness), 0, 100)
-    : fallback.sleepiness;
-  const sleepinessAt = Number.isFinite(r.sleepinessAt) ? Number(r.sleepinessAt) : now;
-
-  // "Config-override" fields: keep and sanitize only when explicitly present; otherwise unset (fall back to global).
-  const sleepinessCfg: SleepinessCfg | undefined =
-    r.sleepinessCfg !== undefined ? sanitizeSleepinessCfg(r.sleepinessCfg) : undefined;
-  const disgustCfg: DisgustCfg | undefined =
-    r.disgustCfg !== undefined ? sanitizeDisgustCfg(r.disgustCfg) : undefined;
-  const timezone = r.timezone !== undefined && isValidTimezone(r.timezone)
-    ? String(r.timezone).trim()
-    : undefined;
-  const refreshMinutes = r.refreshMinutes !== undefined && Number.isFinite(Number(r.refreshMinutes))
-    ? Math.round(clamp(Number(r.refreshMinutes), 1, 60))
-    : undefined;
-  const emotionCategories = r.emotionCategories !== undefined
-    ? sanitizeEmotionConfig({ categories: r.emotionCategories }).categories
-    : undefined;
-  const randomEvents = r.randomEvents !== undefined ? sanitizeEvents(r.randomEvents) : undefined;
-  const randomEventsEnabled = typeof r.randomEventsEnabled === 'boolean' ? r.randomEventsEnabled : undefined;
-  const voiceOutput = typeof r.voiceOutput === 'boolean' ? r.voiceOutput : undefined;
-  const stickersOutput = typeof r.stickersOutput === 'boolean' ? r.stickersOutput : undefined;
-
-  const activeEffects: ActiveEffect[] = [];
+  const effects: ActiveEffect[] = [];
   if (Array.isArray(r.activeEffects)) {
     for (const e of r.activeEffects as Array<Record<string, unknown>>) {
       if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
-      if (activeEffects.length >= 100) break;
-      activeEffects.push({
-        eventId: typeof e.eventId === 'string' ? e.eventId : typeof e.id === 'string' ? e.id : '',
+      if (effects.length >= 100) break;
+      effects.push({
+        eventId: typeof e.eventId === 'string' ? e.eventId : (typeof e.id === 'string' ? e.id : ''),
         id: typeof e.id === 'string' ? e.id : crypto.randomUUID(),
         name: sanitizeInlineText(e.name, 50),
         text: sanitizeInlineText(e.text, 200),
-        endsAt: Number.isFinite(e.endsAt) ? Number(e.endsAt) : now,
+        endsAt: Number.isFinite(Number(e.endsAt)) ? Number(e.endsAt) : now,
       });
     }
   }
 
-  const eventLastHit: Record<string, number> = {};
-  if (r.eventLastHit && typeof r.eventLastHit === 'object' && !Array.isArray(r.eventLastHit)) {
-    for (const [k, v] of Object.entries(r.eventLastHit as Record<string, unknown>)) {
-      if (Object.keys(eventLastHit).length >= 200) break;
-      const n = Number(v);
-      if (typeof k === 'string' && k.trim() && Number.isFinite(n)) eventLastHit[k.trim()] = n;
+  const recentRuns: string[] = [];
+  if (Array.isArray(r.recentRuns)) {
+    for (const v of r.recentRuns) {
+      if (typeof v === 'string' && v && !recentRuns.includes(v)) recentRuns.push(v);
+      if (recentRuns.length >= MAX_RECENT_RUNS) break;
     }
   }
 
-  const eventLastMinute: Record<string, number> = {};
-  if (r.eventLastMinute && typeof r.eventLastMinute === 'object' && !Array.isArray(r.eventLastMinute)) {
-    for (const [k, v] of Object.entries(r.eventLastMinute as Record<string, unknown>)) {
-      if (Object.keys(eventLastMinute).length >= 200) break;
-      const n = Number(v);
-      if (typeof k === 'string' && k.trim() && Number.isFinite(n)) {
-        eventLastMinute[k.trim()] = n;
-      }
-    }
-  }
-
-  const out: AgentState = {
-    version: 1,
+  return {
+    version: 2,
     agentId: typeof r.agentId === 'string' ? r.agentId : fallback.agentId,
-    updatedAt: Number.isFinite(r.updatedAt) ? Number(r.updatedAt) : now,
-    sleepiness,
-    sleepinessAt,
-    emotions: normalizeEmotions(r.emotions),
-    activeEffects,
-    eventLastHit,
-    eventLastMinute,
+    core,
+    recentRuns,
+    activeEffects: effects,
+    eventLastHit: sanitizeNumberMap(r.eventLastHit, 200),
+    eventLastMinute: sanitizeNumberMap(r.eventLastMinute, 200),
     scheduleItems: sanitizeScheduleItems(r.scheduleItems),
+    overrides: sanitizeOverrides(r.overrides),
   };
-
-  // Mount only when the field is explicitly present (unset fields are not persisted).
-  if (sleepinessCfg !== undefined) out.sleepinessCfg = sleepinessCfg;
-  if (disgustCfg !== undefined) out.disgustCfg = disgustCfg;
-  if (timezone !== undefined) out.timezone = timezone;
-  if (refreshMinutes !== undefined) out.refreshMinutes = refreshMinutes;
-  if (emotionCategories !== undefined) out.emotionCategories = emotionCategories;
-  if (randomEvents !== undefined) out.randomEvents = randomEvents;
-  if (randomEventsEnabled !== undefined) out.randomEventsEnabled = randomEventsEnabled;
-  if (voiceOutput !== undefined) out.voiceOutput = voiceOutput;
-  if (stickersOutput !== undefined) out.stickersOutput = stickersOutput;
-
-  return out;
 }
 
-/** Full agent-state shape after resolveAgentState: config-override fields are always present (already fallen back to global). */
-export interface ResolvedAgentState extends AgentState {
-  sleepinessCfg: SleepinessCfg;
-  disgustCfg: DisgustCfg;
-  timezone: string;
-  refreshMinutes: number;
-  emotionCategories: EmotionCategory[];
-  randomEvents: RandomEvent[];
-  randomEventsEnabled: boolean;
-  voiceOutput: boolean;
-  stickersOutput: boolean;
+/** Check whether a runId was already handled; does not mutate. */
+export function hasRun(state: AgentState, runId: unknown): boolean {
+  return typeof runId === 'string' && runId !== '' && state.recentRuns.includes(runId);
 }
 
-/**
- * Resolve agent state into the "full read shape": config-override fields fall back to global config
- * when not explicitly overridden (unset). Returns a shallow copy (...state) + resolved fields, does
- * not mutate input; read/advance only — never write the fallback values back to agent state (that
- * would break unset isolation and freeze fallback values as explicit overrides).
- */
-export function resolveAgentState(state: AgentState, config: ResolvedConfig): ResolvedAgentState {
+/** Record a runId, bounded FIFO. Returns a new state. */
+export function markRun(state: AgentState, runId: unknown): AgentState {
+  if (typeof runId !== 'string' || runId === '' || hasRun(state, runId)) return state;
+  const recentRuns = [...state.recentRuns, runId];
+  while (recentRuns.length > MAX_RECENT_RUNS) recentRuns.shift();
+  return { ...state, recentRuns };
+}
+
+/** Reset the dynamic core (used by psyche_state_reset). */
+export function resetCore(state: AgentState, config: ResolvedConfig, emotionOnly: boolean): AgentState {
+  const fresh = initialCore(undefined, config.initialSleepiness);
   return {
     ...state,
-    sleepinessCfg: state.sleepinessCfg ?? config.sleepinessCfg,
-    disgustCfg: state.disgustCfg ?? config.disgustCfg,
-    timezone: state.timezone ?? config.timezone,
-    refreshMinutes: state.refreshMinutes ?? config.refreshMinutes,
-    emotionCategories: state.emotionCategories ?? config.emotions.categories,
-    randomEvents: state.randomEvents ?? config.randomEvents,
-    randomEventsEnabled: state.randomEventsEnabled ?? config.randomEventsEnabled,
-    voiceOutput: state.voiceOutput ?? config.voiceOutput,
-    stickersOutput: state.stickersOutput ?? config.stickersOutput,
+    core: emotionOnly
+      ? { ...state.core, logits: fresh.logits, updatedAt: Date.now() }
+      : fresh,
   };
 }

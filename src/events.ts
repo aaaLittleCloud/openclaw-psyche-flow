@@ -1,28 +1,27 @@
 /**
  * openclaw-psyche-flow — random events.
  *
- * Events fire on a cron schedule (field order: minute hour weekday date month, all AND semantics);
+ * Events fire on a cron schedule (standard 5-field order: minute hour day-of-month month day-of-week);
  * each matching minute rolls the dice at most once (eventLastMinute is the per-minute gate); a hit
  * applies its one-shot emotion/sleepiness deltas and records its text + duration;
  * events sharing a non-empty exclusiveGroup have at most one firing per minute (first hit in the
  * group stops it). An effect lives until min(durationMinutes, the next roll): durationMinutes is
  * capped at one day (1440), and when a later round actually casts a die, every effect active from
- * before that round is ended at that instant (the caller's expireEvents then drops it). All
+ * before that round is ended at that instant (the caller's expireEffects then drops it). All
  * functions return a new state and never mutate the input.
  */
 import crypto from 'node:crypto';
 import { clamp, num, sanitizeInlineText } from './utils.js';
 import { timeInZone } from './schedule.js';
-import { DELTA_IDS } from './emotions.js';
-import { applyMoodDeltas } from './mood-math.js';
-import type { RandomEvent, RandomEventsConfigLike, AgentState, EmotionDelta } from './types.js';
+import { EMOTION_IDS } from './model/emotions.js';
+import type { RandomEvent, RandomEventsConfigLike, AgentState, EmotionDelta, ActiveEffect } from './types.js';
 
-/** Sanitize an event's emotion delta: keep finite values for the 7 non-calm ids, clamp each to −1..1. */
+/** Sanitize an event's emotion delta: keep finite values for the eight Plutchik ids, clamp each to −1..1. */
 export function sanitizeEmotionDelta(raw: unknown): EmotionDelta {
   const out: EmotionDelta = {};
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const r = raw as Record<string, unknown>;
-    for (const id of DELTA_IDS) {
+    for (const id of EMOTION_IDS) {
       const v = Number(r[id]);
       if (Number.isFinite(v)) out[id] = clamp(v, -1, 1);
     }
@@ -40,8 +39,8 @@ function probabilityOf(v: unknown): number {
   return Number.isFinite(n) ? clamp(n, 0, 1) : 0.5;
 }
 
-/** 5-field value ranges: minute 0-59, hour 0-23, weekday 1-7 (1=Mon), date 1-31, month 1-12. */
-const FIELD_RANGES: ReadonlyArray<readonly [number, number]> = [[0, 59], [0, 23], [1, 7], [1, 31], [1, 12]];
+/** Standard 5-field cron ranges: minute 0-59, hour 0-23, day-of-month 1-31, month 1-12, day-of-week 1-7 (1=Mon). */
+const FIELD_RANGES: ReadonlyArray<readonly [number, number]> = [[0, 59], [0, 23], [1, 31], [1, 12], [1, 7]];
 
 /** Unified event-field defaults (sanitizeEvents missing-value fallback). */
 export const DEFAULT_EVENT_VALUES = Object.freeze({ cooldownDays: 1, durationMinutes: 1440 });
@@ -56,16 +55,16 @@ export const RESERVED_EVENT_IDS = new Set(['__proto__', 'constructor', 'prototyp
 /**
  * Parse a cron string → array of allowed values for the 5 fields (ascending, deduped); returns null
  * on invalid syntax. Each field supports: `*` (any), single value, comma list, range a-b, step
- * (`*` followed by /n, or a-b/n). Mutex rule: the weekday field and the (date/month) fields can only
- * be set on one side — when weekday is not `*`, both date and month must be `*`; date and month on
- * the same side may be set together.
+ * (`*` followed by /n, or a-b/n). Mutex rule: day-of-week (field 5) and day-of-month (field 3) are
+ * mutually exclusive — when day-of-week is not `*`, day-of-month must be `*`; month (field 4) is
+ * independent and may be combined with either side.
  */
 export function parseCron(cron: unknown): number[][] | null {
   if (typeof cron !== 'string') return null;
   const parts = cron.trim().split(/\s+/);
   if (parts.length !== 5) return null;
-  // weekday and (date/month) are mutually exclusive: when weekday is non-*, the other side must be all '*'.
-  if (parts[2] !== '*' && (parts[3] !== '*' || parts[4] !== '*')) return null;
+  // day-of-week (index 4) and day-of-month (index 2) are mutually exclusive.
+  if (parts[4] !== '*' && parts[2] !== '*') return null;
   const out: number[][] = [];
   for (let i = 0; i < 5; i += 1) {
     const [lo, hi] = FIELD_RANGES[i];
@@ -120,7 +119,7 @@ export function parseCron(cron: unknown): number[][] | null {
 
 /**
  * Whether a cron matches now (in the given timezone; invalid cron → false).
- * Field order: minute hour weekday(1=Mon) date month, all AND semantics.
+ * Standard field order: minute hour day-of-month month day-of-week(1=Mon), all AND semantics.
  */
 export function cronMatches(cron: unknown, now: unknown, timezone: unknown): boolean {
   const parsed = parseCron(cron);
@@ -129,9 +128,9 @@ export function cronMatches(cron: unknown, now: unknown, timezone: unknown): boo
   const values = [
     t.minutes,
     t.hours,
-    t.weekday,
     Number(t.dateISO.slice(8, 10)),
     Number(t.dateISO.slice(5, 7)),
+    t.weekday,
   ];
   return parsed.every((allowed, i) => allowed.includes(values[i]));
 }
@@ -195,12 +194,10 @@ export function sanitizeEvents(raw: unknown): RandomEvent[] {
     // probability: explicit 0..1, null/absent/invalid 0.5
     const probability = probabilityOf(item.probability);
     const group = typeof item.exclusiveGroup === 'string' ? item.exclusiveGroup.trim() : '';
+    const name = sanitizeInlineText(item.name, 50) || id;
     out.push({
       id,
-      name: (() => {
-        const n = sanitizeInlineText(item.name, 50);
-        return n !== '' ? n : id;
-      })(),
+      name,
       text: sanitizeInlineText(item.text, 200),
       cron: normalizedCron(item),
       probability,
@@ -235,6 +232,91 @@ export function sanitizeEvents(raw: unknown): RandomEvent[] {
     }
   }
   return filtered;
+}
+
+interface ValidateEventEntryResult { ok: boolean; error?: string; entry?: Partial<RandomEvent>; }
+
+/** Validate a single event entry (add requires name/text/cron; update allows partial fields). */
+export function validateEventEntry(raw: unknown, partial: boolean): ValidateEventEntryResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'Entry must be an object' };
+  const e = raw as Record<string, unknown>;
+  const problems: string[] = [];
+  const entry: Partial<RandomEvent> = {};
+
+  if (e.id !== undefined) {
+    if (typeof e.id !== 'string' || e.id.trim() === '') problems.push('id must be a non-empty string');
+    else if (RESERVED_EVENT_IDS.has(e.id.trim())) problems.push(`id "${e.id.trim()}" is reserved`);
+    else entry.id = e.id.trim();
+  }
+  if (partial && !entry.id) return { ok: false, error: 'update/remove must provide an id' };
+
+  if (e.name !== undefined) {
+    const s = typeof e.name === 'string' ? e.name.trim() : '';
+    if (s === '') problems.push('Event name must not be empty');
+    else if ([...s].length > 50) problems.push('Event name must be at most 50 characters');
+    else entry.name = s;
+  } else if (!partial) problems.push('Missing event name');
+
+  if (e.text !== undefined) {
+    const s = typeof e.text === 'string' ? e.text : '';
+    if ([...s].length > 200) problems.push('Event text must be at most 200 characters');
+    else entry.text = s;
+  } else if (!partial) problems.push('Missing event text');
+
+  if (e.cron !== undefined) {
+    if (typeof e.cron !== 'string' || parseCron(e.cron) === null) problems.push('Invalid cron syntax (standard field order: minute hour day-of-month month day-of-week)');
+    else entry.cron = e.cron.trim();
+  } else if (!partial) problems.push('Missing cron');
+
+  const rangeField = (key: string, rawValue: unknown, lo: number, hi: number): number | null => {
+    const n = Number(rawValue);
+    if (typeof rawValue !== 'number' || !Number.isFinite(n) || n < lo || n > hi) {
+      problems.push(`${key} must be a number in ${lo}..${hi}`);
+      return null;
+    }
+    return n;
+  };
+
+  if (e.probability !== undefined && e.probability !== null) {
+    const n = rangeField('probability', e.probability, 0, 1);
+    if (n !== null) entry.probability = n;
+  } else if (!partial) entry.probability = 0.5;
+  if (e.cooldownDays !== undefined) {
+    const n = rangeField('cooldownDays', e.cooldownDays, 0, 30);
+    if (n !== null) entry.cooldownDays = n;
+  } else if (!partial) entry.cooldownDays = 0;
+  if (e.durationMinutes !== undefined) {
+    const n = rangeField('durationMinutes', e.durationMinutes, 1, 1440);
+    if (n !== null) entry.durationMinutes = n;
+  } else if (!partial) entry.durationMinutes = 1440;
+  if (e.exclusiveGroup !== undefined) {
+    const s = typeof e.exclusiveGroup === 'string' ? e.exclusiveGroup.trim() : '';
+    if ([...s].length > 50) problems.push('Exclusive group name must be at most 50 characters');
+    else entry.exclusiveGroup = s;
+  } else if (!partial) entry.exclusiveGroup = '';
+
+  if (e.emotionDelta !== undefined && e.emotionDelta !== null) {
+    if (typeof e.emotionDelta !== 'object' || Array.isArray(e.emotionDelta)) {
+      problems.push('emotionDelta must be an object');
+    } else {
+      const entries = Object.entries(e.emotionDelta as Record<string, unknown>);
+      if (entries.length > 3) problems.push('emotionDelta must have at most 3 emotions (same limit as psyche_feel)');
+      for (const [k, v] of entries) {
+        if (!(EMOTION_IDS as readonly string[]).includes(k)) problems.push(`Unknown emotionDelta key "${k}"`);
+        else if (typeof v !== 'number' || !Number.isFinite(v)) problems.push(`emotionDelta.${k} must be a number`);
+        else if (v < -1 || v > 1) problems.push(`emotionDelta.${k} must be in -1..1`);
+      }
+    }
+    if (problems.length === 0) entry.emotionDelta = sanitizeEmotionDelta(e.emotionDelta);
+  } else if (!partial) entry.emotionDelta = {};
+
+  if (e.sleepinessDelta !== undefined && e.sleepinessDelta !== null) {
+    const n = rangeField('sleepinessDelta', e.sleepinessDelta, -100, 100);
+    if (n !== null) entry.sleepinessDelta = n;
+  } else if (!partial) entry.sleepinessDelta = 0;
+
+  if (problems.length > 0) return { ok: false, error: problems.join('; ') };
+  return { ok: true, entry };
 }
 
 export type EventGroupsValidation = { ok: false; error: string } | null;
@@ -274,46 +356,34 @@ export function validateEventGroups(events: unknown): EventGroupsValidation {
 }
 
 /**
- * Record one event's occurrence: append its active effect (text + expiry) and apply its one-shot
- * deltas. Emotion deltas go through the SAME path as psyche_feel — applyMoodDeltas applies the same
- * damped delta, caps at 3 emotions by |delta|, lets calm buffer the change, and projects onto the simplex.
- * The sleepiness delta is still applied directly (clamped to 0..100): the model cannot write
- * sleepiness via psyche_feel, but a scheduled event may nudge it once.
+ * One fired event, expressed as data for the single step() operator. 1.0 separates "which event fired"
+ * from "how it changes state": this module owns the former, step() owns the latter. The layer that calls
+ * both folds each FiredEvent into a step() input, so mood/sleepiness deltas follow exactly the same path
+ * as psyche_feel and output fatigue — no parallel mutation path exists.
  */
-function applyEvent(st: AgentState, ev: RandomEvent, to: number): void {
-  st.activeEffects.push({
-    eventId: ev.id,
-    id: crypto.randomUUID(),
-    name: ev.name,
-    text: ev.text,
-    endsAt: to + ev.durationMinutes * 60e3,
-  });
-  st.eventLastHit[ev.id] = to;
-
-  const hasEmotionDelta = Object.keys(ev.emotionDelta ?? {}).some((k) => (ev.emotionDelta as EmotionDelta)[k as keyof EmotionDelta] !== 0);
-  if (hasEmotionDelta) {
-    // Identical semantics to psyche_feel: damping, top-3 cap, calm buffer, simplex projection.
-    st.emotions = applyMoodDeltas(st.emotions, ev.emotionDelta, 3).values;
-    // A direct emotion change restarts the decay clock for the new distribution.
-    st.updatedAt = to;
-  }
-  const ds = Number(ev.sleepinessDelta);
-  if (Number.isFinite(ds) && ds !== 0) {
-    const base = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : 0;
-    st.sleepiness = clamp(base + ds, 0, 100);
-    // Anchor after the one-shot change so it is not re-integrated from an older timestamp; never regress on a clock rollback.
-    st.sleepinessAt = Math.max(to, Number.isFinite(Number(st.sleepinessAt)) ? Number(st.sleepinessAt) : to);
-  }
+export interface FiredEvent {
+  eventId: string;
+  name: string;
+  text: string;
+  effect: ActiveEffect;
+  emotionDelta: EmotionDelta;
+  sleepinessDelta: number;
 }
 
-/** Defensive shallow clone of agent state (copies nested containers that will be mutated, keeping rollDailyEvents pure). */
-function cloneState(state: AgentState): AgentState {
+/** Result of a roll: fired events plus the bookkeeping records to persist. */
+export interface RollResult {
+  fired: FiredEvent[];
+  activeEffects: ActiveEffect[];
+  eventLastHit: Record<string, number>;
+  eventLastMinute: Record<string, number>;
+}
+
+/** Defensive clones of the mutable bookkeeping maps (keeps rollEvents pure). */
+function cloneRecords(state: AgentState): { effects: ActiveEffect[]; hits: Record<string, number>; minutes: Record<string, number> } {
   return {
-    ...state,
-    emotions: { ...state.emotions },
-    activeEffects: state.activeEffects.map((e) => ({ ...e })),
-    eventLastHit: { ...state.eventLastHit },
-    eventLastMinute: { ...state.eventLastMinute },
+    effects: state.activeEffects.map((e) => ({ ...e })),
+    hits: { ...state.eventLastHit },
+    minutes: { ...state.eventLastMinute },
   };
 }
 
@@ -332,18 +402,18 @@ function cloneState(state: AgentState): AgentState {
  * effect that was active before this round is ended at `to`; the caller's expireEvents then drops
  * it. Effects fired in this round are unaffected and keep their full duration. An event's text stays
  * visible until a later roll decides the next state; the one-day cap bounds how long it can persist.
- * Returns a new state (the caller saves it).
+ * Returns a RollResult for the caller to fold into step(); never mutates state.
  */
-export function rollDailyEvents(state: AgentState, config: RandomEventsConfigLike, now: unknown, timezone: unknown): AgentState {
+export function rollEvents(state: AgentState, config: RandomEventsConfigLike, now: unknown, timezone: unknown): RollResult {
   const cfg = (config && typeof config === 'object' && !Array.isArray(config)) ? config as Record<string, unknown> : {};
-  const st = cloneState(state);
+  const rec = cloneRecords(state);
   const to = Number.isFinite(now as number) ? Number(now) : Date.now();
-  if (cfg.randomEventsEnabled !== true) return st;
+  const empty: RollResult = { fired: [], activeEffects: rec.effects, eventLastHit: rec.hits, eventLastMinute: rec.minutes };
+  if (cfg.randomEventsEnabled !== true) return empty;
   const minuteKey = Math.floor(to / 60000);
   const events = sanitizeEvents(cfg.randomEvents);
-  // Count of effects active before this round; new ones are push()ed onto the same (already cloned)
-  // array, so a numeric snapshot is needed to retire only expired effects and not this round's hits.
-  const priorCount = st.activeEffects.length;
+  const priorCount = rec.effects.length;
+  const fired: FiredEvent[] = [];
   // Group member indices (in config array order); '' does not participate in exclusivity.
   const groupMembers = new Map<string, number[]>();
   for (let i = 0; i < events.length; i += 1) {
@@ -353,19 +423,27 @@ export function rollDailyEvents(state: AgentState, config: RandomEventsConfigLik
     groupMembers.get(g)!.push(i);
   }
   const inCooldown = (ev: RandomEvent): boolean => {
-    const lastHit = st.eventLastHit[ev.id];
+    const lastHit = rec.hits[ev.id];
     return Number.isFinite(lastHit) && (to - lastHit) < ev.cooldownDays * 86400e3;
   };
   /** Roll one event; returns whether it fired. A cron miss does not consume the minute. */
   let castDie = false;
   const rollOne = (ev: RandomEvent): boolean => {
-    if (st.eventLastMinute[ev.id] === minuteKey) return false;
+    if (rec.minutes[ev.id] === minuteKey) return false;
     if (!cronMatches(ev.cron, to, timezone)) return false;
-    st.eventLastMinute[ev.id] = minuteKey;
+    rec.minutes[ev.id] = minuteKey;
     if (inCooldown(ev)) return false;
-    castDie = true; // a real probability roll happened this round (hit or miss)
+    castDie = true;
     if (Math.random() >= ev.probability) return false;
-    applyEvent(st, ev, to);
+    rec.hits[ev.id] = to;
+    const effect: ActiveEffect = {
+      eventId: ev.id, id: crypto.randomUUID(), name: ev.name, text: ev.text,
+      endsAt: to + ev.durationMinutes * 60e3,
+    };
+    fired.push({
+      eventId: ev.id, name: ev.name, text: ev.text, effect,
+      emotionDelta: ev.emotionDelta ?? {}, sleepinessDelta: ev.sleepinessDelta,
+    });
     return true;
   };
   const doneGroups = new Set<string>();
@@ -375,54 +453,57 @@ export function rollDailyEvents(state: AgentState, config: RandomEventsConfigLik
       if (doneGroups.has(ev.exclusiveGroup)) continue;
       doneGroups.add(ev.exclusiveGroup);
       const members = groupMembers.get(ev.exclusiveGroup)!;
-      // Roll members in config order: cooldown/miss does not block the rest, one hit stops this group.
       for (const mi of members) {
         if (rollOne(events[mi])) break;
       }
-      // Per-minute gate for the whole group: once any member has consumed this minute (cron matched,
-      // whether it hit or not), mark every member consumed so a later call in the same minute cannot
-      // re-roll a non-fired member. Members all share one cron (sanitizeEvents enforces it), so a
-      // cron miss leaves none marked and the minute stays unconsumed.
-      if (members.some((mi) => st.eventLastMinute[events[mi].id] === minuteKey)) {
-        for (const mi of members) st.eventLastMinute[events[mi].id] = minuteKey;
+      if (members.some((mi) => rec.minutes[events[mi].id] === minuteKey)) {
+        for (const mi of members) rec.minutes[events[mi].id] = minuteKey;
       }
     } else {
       rollOne(ev);
     }
   }
-  // "Until next roll": retire effects that were active before this round. Pull endsAt back to `to`
-  // (never forward, so an effect that was already due earlier is not extended). The caller applies
-  // expireEvents immediately after, which removes endsAt ≤ to. Effects created this round are kept
-  // at their full endsAt and remain visible.
+  // "Until next roll": retire effects active before this round when any die was cast.
   if (castDie && priorCount > 0) {
     for (let i = 0; i < priorCount; i += 1) {
-      const eff = st.activeEffects[i];
+      const eff = rec.effects[i];
       if (Number.isFinite(eff.endsAt) && eff.endsAt > to) eff.endsAt = to;
     }
   }
-  return st;
+  // Newly fired effects are appended after the retired ones; expireEvents drops the retired ones.
+  for (const f of fired) rec.effects.push(f.effect);
+  return { fired, activeEffects: rec.effects, eventLastHit: rec.hits, eventLastMinute: rec.minutes };
 }
 
-/** Expiry cleanup: filter activeEffects with endsAt≤now, return a new state. */
-export function expireEvents(state: AgentState, now: unknown): AgentState {
-  const st = cloneState(state);
+/** Shared expiry/shape pass: only finite effects ending after `now` survive. Pure. */
+function liveEffects(effects: unknown, now: unknown): ActiveEffect[] {
   const to = Number.isFinite(now as number) ? Number(now) : Date.now();
-  st.activeEffects = st.activeEffects.filter((e) => Number.isFinite(e.endsAt) && e.endsAt > to);
-  return st;
+  if (!Array.isArray(effects)) return [];
+  const out: ActiveEffect[] = [];
+  for (const raw of effects as Array<Record<string, unknown>>) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const endsAt = Number(raw.endsAt);
+    if (!Number.isFinite(endsAt) || endsAt <= to) continue;
+    const id = typeof raw.id === 'string' && raw.id !== '' ? raw.id : crypto.randomUUID();
+    out.push({
+      eventId: typeof raw.eventId === 'string' && raw.eventId !== '' ? raw.eventId : (typeof raw.id === 'string' ? raw.id : ''),
+      id,
+      name: typeof raw.name === 'string' ? raw.name : '',
+      text: typeof raw.text === 'string' ? raw.text : '',
+      endsAt,
+    });
+  }
+  return out;
 }
 
-/** Currently active events (expire first, then return, without mutating input): {eventId,name,text,endsAt}[]. */
-export function activeEvents(state: AgentState, now: unknown): Array<{ eventId: string; name: string; text: string; endsAt: number }> {
-  const to = Number.isFinite(now as number) ? Number(now) : Date.now();
-  const arr = Array.isArray(state.activeEffects) ? state.activeEffects : [];
-  return arr
-    .filter((e) => e && typeof e === 'object' && Number.isFinite(e.endsAt) && e.endsAt > to)
-    .map((e) => ({
-      eventId: e.eventId ?? e.id ?? '',
-      name: e.name ?? '',
-      text: e.text ?? '',
-      endsAt: e.endsAt,
-    }));
+/** Expiry cleanup: filter activeEffects with endsAt≤now. Pure. */
+export function expireEffects(effects: unknown, now: unknown): ActiveEffect[] {
+  return liveEffects(effects, now);
+}
+
+/** Currently active events (expire first, then return, without mutating input). */
+export function activeEvents(state: AgentState, now: unknown): ActiveEffect[] {
+  return liveEffects(state.activeEffects, now);
 }
 
 /** RandomEvent is re-exported here for config.ts. */

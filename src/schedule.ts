@@ -101,13 +101,13 @@ function cachedFormatter(kind: 'dateISO' | 'full', zone: string | undefined): In
 }
 
 /** Calendar date YYYY-MM-DD of a moment in the given timezone (falls back to the system timezone when invalid). */
+function partOf(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string {
+  return parts.find((p) => p.type === type)?.value ?? '';
+}
+
 function dateISOInZone(ms: number, timezone: unknown): string {
   const parts = cachedFormatter('dateISO', resolvedZone(timezone)).formatToParts(new Date(ms));
-  const part = (type: Intl.DateTimeFormatPartTypes) => {
-    const p = parts.find((x) => x.type === type);
-    return p ? p.value : '';
-  };
-  return `${part('year')}-${part('month')}-${part('day')}`;
+  return `${partOf(parts, 'year')}-${partOf(parts, 'month')}-${partOf(parts, 'day')}`;
 }
 
 function isValidTimezone(tz: unknown): boolean {
@@ -349,21 +349,23 @@ export interface TimeInZone {
 export function timeInZone(now: unknown, timezone: unknown): TimeInZone {
   const ms = Number.isFinite(now as number) ? Number(now) : Date.now();
   const parts = cachedFormatter('full', resolvedZone(timezone)).formatToParts(new Date(ms));
-  const part = (type: Intl.DateTimeFormatPartTypes) => {
-    const p = parts.find((x) => x.type === type);
-    return p ? p.value : '';
-  };
-  const weekday = { Sun: 7, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[part('weekday')] ?? 1;
-  const hours = Number(part('hour')) || 0;
-  const minutes = Number(part('minute')) || 0;
+  const weekday = { Sun: 7, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[partOf(parts, 'weekday')] ?? 1;
+  const hours = Number(partOf(parts, 'hour')) || 0;
+  const minutes = Number(partOf(parts, 'minute')) || 0;
   return {
     weekday,
     hours,
     minutes,
     hhmm: `${pad2(hours)}:${pad2(minutes)}`,
-    dateISO: `${part('year')}-${part('month')}-${part('day')}`,
+    dateISO: `${partOf(parts, 'year')}-${partOf(parts, 'month')}-${partOf(parts, 'day')}`,
     weekdayName: WEEKDAY_NAMES[weekday - 1],
   };
+}
+
+/** Local clock hour as a float, from the same cached formatter as timeInZone. */
+export function localHourInZone(now: unknown, timezone: unknown): number {
+  const t = timeInZone(now, timezone);
+  return t.hours + t.minutes / 60;
 }
 
 /** Whether an item is in progress at moment t (minute granularity). */
@@ -437,17 +439,12 @@ function occurrencesFor(item: ScheduleItem, t: TimeInZone, nowCal: number): Occu
   if (item.date) {
     const dateUtc = utcOfDateISO(item.date);
     const offset = Math.round((dateUtc - todayUtc) / DAY_MS);
-    if (offset > 0) {
-      occs.push({ startMs: dateUtc + sm * 60e3, endMs: dateUtc + em * 60e3 + (cross ? DAY_MS : 0), offset });
-    } else if (offset === 0) {
-      const startMs = dateUtc + sm * 60e3;
-      const endMs = dateUtc + em * 60e3 + (cross ? DAY_MS : 0);
-      if (endMs > nowCal) occs.push({ startMs, endMs, offset: 0 });
-    } else if (cross) {
-      const startMs = dateUtc + sm * 60e3;
-      const endMs = todayUtc + em * 60e3;
-      if (endMs > nowCal) occs.push({ startMs, endMs, offset: 0 });
-    }
+    if (offset < 0 && !cross) return occs;
+    const startMs = dateUtc + sm * 60e3;
+    const endMs = offset < 0
+      ? todayUtc + em * 60e3
+      : dateUtc + em * 60e3 + (cross ? DAY_MS : 0);
+    if (endMs > nowCal) occs.push({ startMs, endMs, offset: offset < 0 ? 0 : offset });
     return occs;
   }
   if (cross && item.weekday === yesterdayWeekday(t)) {

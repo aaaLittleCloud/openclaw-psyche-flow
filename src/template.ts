@@ -1,80 +1,58 @@
 /**
- * openclaw-psyche-flow — template + global master schedule persistence.
+ * PsycheFlow 1.0 — global config + master schedule persistence.
  *
- * The global template is "the initial value for all agents", and reset (psyche_state_reset)
- * restores to it too. Template fields editable by tools (timezone/refreshMinutes/
- * emotions/sleepinessCfg/disgustCfg/initialSleepiness/randomEventsEnabled/randomEvents) must
- * survive restarts, so they are persisted in a separate openKeyedStoreV2 namespace.
- *
- * The global master schedule (scheduleItems) is persisted in its OWN namespace/key, separate from
- * the template: a global-schedule write must not rewrite the whole template (timezone/emotions/
- * ...), so the two can be edited independently. The whitelist / allSessions / injectionMode
- * (admin switches) remain user-managed in openclaw.json and always come from api.pluginConfig —
- * they are not persisted here.
+ * The template is "the shared default for new agents", persisted in its own namespace so tool edits survive
+ * restarts. Config has one source: admin-set openclaw.json fields win over the persisted template, and the
+ * effective merged value is what config_query reports — no silent discarding. The master schedule lives in
+ * its own namespace so a global schedule write never rewrites the rest of the template.
  */
 import { resolveConfig, type ResolvedConfig } from './config.js';
-import type { EmotionConfig } from './emotions.js';
-import type { SleepinessCfg } from './energy.js';
-import type { DisgustCfg } from './disgust.js';
-import type { RandomEvent } from './types.js';
 import { sanitizeScheduleItems, type ScheduleItem } from './schedule.js';
 import type { KeyedStoreBackend } from './state-store.js';
 import { noopLog, type Logger } from './log.js';
 
-/** Persisted template (tool-editable fields that must survive restarts). voiceOutput and stickersOutput are agent-level switches, not template fields; scheduleItems lives in its own store. */
-export interface TemplateState {
-  version: 1;
-  timezone: string;
-  refreshMinutes: number;
-  emotions: EmotionConfig;
-  sleepinessCfg: SleepinessCfg;
-  disgustCfg: DisgustCfg;
-  initialSleepiness: number;
-  randomEventsEnabled: boolean;
-  randomEvents: RandomEvent[];
-}
+/** Persistable global config subset (tool-editable fields that survive restarts). */
+export type TemplateState = Record<string, unknown>;
 
-/** Persistable template field keys (tool-editable fields that must survive restarts). */
+/** Fields persisted in the global template. Admin switches (whitelist/allSessions/injectionMode) stay in openclaw.json. */
 export const TEMPLATE_FIELD_KEYS = [
-  'timezone', 'refreshMinutes', 'emotions', 'sleepinessCfg', 'disgustCfg',
-  'initialSleepiness', 'randomEventsEnabled', 'randomEvents',
+  'persona', 'timezone', 'refreshMinutes', 'dynamics', 'sleepinessCfg', 'irritationCfg',
+  'initialSleepiness', 'randomEventsEnabled', 'randomEvents', 'voiceOutput', 'stickersOutput',
 ] as const;
 
-/** Extract the persistable template fields from ResolvedConfig (excluding whitelist/allSessions/voiceOutput/stickersOutput, admin switches, and scheduleItems). */
+/** Extract the persistable fields from ResolvedConfig. */
 export function templateFromConfig(cfg: ResolvedConfig): TemplateState {
   return {
-    version: 1,
+    version: 2,
+    persona: cfg.persona,
     timezone: cfg.timezone,
     refreshMinutes: cfg.refreshMinutes,
-    emotions: cfg.emotions,
+    dynamics: cfg.dynamics,
     sleepinessCfg: cfg.sleepinessCfg,
-    disgustCfg: cfg.disgustCfg,
+    irritationCfg: cfg.irritationCfg,
     initialSleepiness: cfg.initialSleepiness,
     randomEventsEnabled: cfg.randomEventsEnabled,
     randomEvents: cfg.randomEvents,
+    voiceOutput: cfg.voiceOutput,
+    stickersOutput: cfg.stickersOutput,
   };
 }
 
-/** Persisted global master schedule (shared across all agents), persisted separately from the template. */
-export interface ScheduleState {
-  version: 1;
-  items: ScheduleItem[];
-}
+/** Persisted global master schedule. */
+export interface ScheduleState { version: 2; items: ScheduleItem[]; }
 
-/** Extract the persistable global master schedule from ResolvedConfig. */
 export function scheduleFromConfig(cfg: ResolvedConfig): ScheduleState {
-  return { version: 1, items: cfg.scheduleItems };
+  return { version: 2, items: cfg.scheduleItems };
 }
 
-/** Sanitize a persisted global schedule: non-object → null; items are validated (invalid dropped, ≤200). */
 export function sanitizeScheduleState(raw: unknown): ScheduleState | null {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return { version: 1, items: sanitizeScheduleItems((raw as Record<string, unknown>).items) };
+    return { version: 2, items: sanitizeScheduleItems((raw as Record<string, unknown>).items) };
   }
   return null;
 }
 
-/** Sanitize a persisted template on read: invalid/missing fields fall back to defaults (via resolveConfig), then extract; non-object → null. */
+/** Sanitize a persisted template by running it through the one config resolver. */
 export function sanitizeTemplateState(raw: unknown): TemplateState | null {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     return templateFromConfig(resolveConfig(raw));
@@ -82,24 +60,33 @@ export function sanitizeTemplateState(raw: unknown): TemplateState | null {
   return null;
 }
 
-/** Template persistence wrapper (key is always config:template, never throws). */
-export class TemplateStore {
-  private readonly key: string;
-  private readonly log: Logger;
+/** Merge admin config, a persisted template and a persisted schedule into one raw config source. */
+export function mergeTemplateConfig(
+  pluginRaw: Record<string, unknown>,
+  persisted: TemplateState | null,
+  persistedSchedule: ScheduleState | null,
+): Record<string, unknown> {
+  // An admin-set persona replaces the whole temperament bundle; stale template groups must not win.
+  const base = 'persona' in pluginRaw && persisted
+    ? (({ dynamics, sleepinessCfg, irritationCfg, ...rest }) => rest)(persisted)
+    : persisted ?? {};
+  const merged: Record<string, unknown> = { ...base, ...pluginRaw };
+  if (!('scheduleItems' in merged) && persistedSchedule) merged.scheduleItems = persistedSchedule.items;
+  return merged;
+}
 
+export class TemplateStore {
   constructor(
     private readonly backend: KeyedStoreBackend<TemplateState>,
-    key = 'config:template',
-    log: Logger = noopLog,
-  ) {
-    this.key = key;
-    this.log = log;
-  }
+    private readonly key = 'config:template',
+    private readonly log: Logger = noopLog,
+  ) {}
 
   async load(): Promise<TemplateState | null> {
     try {
       const raw = await this.backend.lookup(this.key);
-      return sanitizeTemplateState(raw);
+      if (!raw || typeof raw !== 'object') return null;
+      return templateFromConfig(resolveConfig(raw));
     } catch (error) {
       this.log.warn(`template load failed: ${error instanceof Error ? error.message : String(error)}`);
       return null;
@@ -107,27 +94,18 @@ export class TemplateStore {
   }
 
   async save(template: TemplateState): Promise<void> {
-    try {
-      await this.backend.register(this.key, template);
-    } catch (error) {
-      this.log.error(`template persist failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    try { await this.backend.register(this.key, template); }
+    catch (error) { this.log.error(`template persist failed: ${error instanceof Error ? error.message : String(error)}`); }
   }
 }
 
-/** Global master schedule persistence wrapper (key is always config:schedule, never throws). */
 export class ScheduleStore {
   private readonly key: string;
-  private readonly log: Logger;
-
   constructor(
-    private readonly backend: KeyedStoreBackend<ScheduleState>,
+    private readonly backend: KeyedStoreBackend<Record<string, unknown>>,
     key = 'config:schedule',
-    log: Logger = noopLog,
-  ) {
-    this.key = key;
-    this.log = log;
-  }
+    private readonly log: Logger = noopLog,
+  ) { this.key = key; }
 
   async load(): Promise<ScheduleState | null> {
     try {
@@ -139,11 +117,8 @@ export class ScheduleStore {
     }
   }
 
-  async save(schedule: ScheduleState): Promise<void> {
-    try {
-      await this.backend.register(this.key, schedule);
-    } catch (error) {
-      this.log.error(`schedule persist failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
+  async save(state: ScheduleState): Promise<void> {
+    try { await this.backend.register(this.key, state as unknown as Record<string, unknown>); }
+    catch (error) { this.log.error(`schedule persist failed: ${error instanceof Error ? error.message : String(error)}`); }
   }
 }

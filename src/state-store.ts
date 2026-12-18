@@ -5,7 +5,7 @@
  * writes are best-effort with a timeout fallback, and never throw, so a host state-API failure
  * cannot take down the injection main path.
  */
-import { defaultAgentState, sanitizeAgentState } from './state.js';
+import { defaultAgentState, sanitizeAgentState, hasRun, markRun } from './state.js';
 import type { AgentState } from './types.js';
 import type { ResolvedConfig } from './config.js';
 import { noopLog, type Logger } from './log.js';
@@ -28,6 +28,14 @@ export type AgentStoreBackend = KeyedStoreBackend<AgentState>;
 
 export function agentKeyOf(agentId: unknown): string {
   return `${AGENT_KEY_PREFIX}${String(agentId ?? '')}`;
+}
+
+/** Poll until `busy()` is false or the deadline passes; shared by flush/flushAll/commit. */
+async function waitForIdle(busy: () => boolean, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (busy() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 }
 
 /** Cached agent-state accessor. */
@@ -147,10 +155,10 @@ export class AgentStateStore {
    */
   async flush(agentId: string, timeoutMs = WRITE_TIMEOUT_MS): Promise<void> {
     const key = agentKeyOf(agentId);
-    const deadline = Date.now() + timeoutMs;
-    while ((this.writing.has(key) || this.pending.has(key) || this.inFlight.has(key)) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    await waitForIdle(
+      () => this.writing.has(key) || this.pending.has(key) || this.inFlight.has(key),
+      timeoutMs,
+    );
   }
 
   /**
@@ -159,10 +167,10 @@ export class AgentStateStore {
    * otherwise be lost — flushAll gives the in-flight drain loops a chance to finish. Never throws.
    */
   async flushAll(timeoutMs = WRITE_TIMEOUT_MS): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while ((this.writing.size > 0 || this.pending.size > 0 || this.inFlight.size > 0) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    await waitForIdle(
+      () => this.writing.size > 0 || this.pending.size > 0 || this.inFlight.size > 0,
+      timeoutMs,
+    );
   }
 
   private cachePut(key: string, value: AgentState): void {
@@ -205,6 +213,32 @@ export class AgentStateStore {
       const result = await fn(state);
       await this.set(agentId, state);
       return result;
+    });
+  }
+
+  /**
+   * 1.0: atomically claim a runId under the per-agent lock. Returns true only for the first claim, so the
+   * caller can skip duplicate agent_end dispatches. The marker lives in AgentState.recentRuns and is
+   * persisted, so the guarantee survives a process restart.
+   */
+  async claimRun(agentId: string, runId: unknown): Promise<boolean> {
+    if (typeof runId !== 'string' || runId === '') return true; // no id → always process
+    return this.withAgentLock(agentId, async () => {
+      const state = await this.get(agentId);
+      if (hasRun(state, runId)) return false;
+      await this.set(agentId, markRun(state, runId));
+      return true;
+    });
+  }
+
+  /**
+   * 1.0: replace an agent's state under the lock and WAIT for the persist to settle (bounded). Used by
+   * agent_end so a completed turn's fatigue/friction accrual is durable before the hook returns.
+   */
+  async commit(agentId: string, next: AgentState): Promise<void> {
+    await this.withAgentLock(agentId, async () => {
+      await this.set(agentId, next);
+      await this.flush(agentId, this.writeTimeoutMs);
     });
   }
 }
