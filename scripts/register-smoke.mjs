@@ -155,7 +155,7 @@ try {
   console.error("RUNTIME SMOKE: hook/tool invocation threw", error);
 }
 
-// Registration + hook runs should emit debug (stage entered/appended) and info (registration/template/drain).
+// Registration + hook runs should emit debug (appended/drain) and info (registration/template).
 const logLevels = [...new Set(logs.map(([level]) => level))];
 const logOk = logLevels.includes("debug") && logLevels.includes("info");
 console.log("log levels:", logLevels.join(", "));

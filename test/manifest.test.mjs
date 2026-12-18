@@ -32,7 +32,12 @@ test('manifest: scheduleItems schema fields', () => {
 });
 
 test('manifest: config schema exposes only the current fields', () => {
-  assert.deepEqual(Object.keys(manifest.configSchema.properties.sleepinessCfg.properties), ['drainPerReplyChar']);
+  assert.deepEqual(Object.keys(manifest.configSchema.properties.sleepinessCfg.properties), [
+    'drainPerReplyChar', 'voiceDrainPerChar', 'stickerDrainPerItem', 'mediaDrainPerItem',
+  ]);
+  assert.deepEqual(Object.keys(manifest.configSchema.properties.disgustCfg.properties), [
+    'textPerChar', 'voicePerChar', 'stickerPerItem', 'mediaPerItem',
+  ]);
   assert.deepEqual(Object.keys(manifest.configSchema.properties.emotions.properties), ['categories']);
   const catProps = manifest.configSchema.properties.emotions.properties.categories.items.properties;
   assert.deepEqual(Object.keys(catProps), ['id', 'halfLifeHours'], 'emotion display name is not configurable');

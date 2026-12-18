@@ -64,7 +64,7 @@ test('configSet: unknown template fields are ignored and reported', async () => 
     CTX,
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'template', patch: { bogusField: [{ id: 'work' }] } });
+  const res = await configSet.execute('c1', { scope: 'global', patch: { bogusField: [{ id: 'work' }] } });
   assert.equal(res.details.ok, false);
   assert.match(res.content[0].text, /unknown keys/);
 });
@@ -212,7 +212,7 @@ test('scheduleSet scope=global writes only the schedule, does not persist the wh
   assert.equal(currentCfg.injectionMode, 'max', 'the global injectionMode should not be changed by scheduleSet');
 });
 
-test('configSet scope=template allowed for a whitelisted agent', async () => {
+test('configSet scope=global allowed for a whitelisted agent', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store } = makeStore(cfg);
   let currentCfg = cfg;
@@ -221,7 +221,7 @@ test('configSet scope=template allowed for a whitelisted agent', async () => {
     CTX,
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'template', patch: { timezone: 'UTC' } });
+  const res = await configSet.execute('c1', { scope: 'global', patch: { timezone: 'UTC' } });
   assert.equal(res.details.ok, true);
   assert.equal(res.details.summary, 'Updated the global template (new agent initial values): timezone');
   assert.equal(currentCfg.timezone, 'UTC', 'template should be written');
@@ -240,7 +240,7 @@ test('scheduleQuery scope=global rejected for non-whitelisted agent', async () =
   assert.match(res.content[0].text, /not on the psyche-flow whitelist/i);
 });
 
-test('configSet scope=template rejected for non-whitelisted agent', async () => {
+test('configSet scope=global rejected for non-whitelisted agent', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store } = makeStore(cfg);
   let currentCfg = cfg;
@@ -249,7 +249,7 @@ test('configSet scope=template rejected for non-whitelisted agent', async () => 
     { agentId: 'other', sessionKey: 'agent:other' },
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'template', patch: { timezone: 'UTC' } });
+  const res = await configSet.execute('c1', { scope: 'global', patch: { timezone: 'UTC' } });
   assert.equal(res.details.ok, false);
   assert.match(res.content[0].text, /not on the psyche-flow whitelist/i);
   assert.equal(currentCfg.timezone, 'Asia/Shanghai', 'template should not be written');
@@ -290,7 +290,7 @@ test('configSet scope=agent keeps initialSleepiness template-only', async () => 
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
   const res = await configSet.execute('c1', { scope: 'agent', patch: { initialSleepiness: 80 } });
   assert.equal(res.details.ok, true);
-  assert.match(res.content[0].text, /only applies to scope=template/);
+  assert.match(res.content[0].text, /only applies to scope=global/);
   assert.equal(mem.get('agent:main').sleepiness, 40, 'current sleepiness should not be overwritten by initialSleepiness');
 });
 
@@ -328,7 +328,7 @@ test('configSet cannot change injectionMode (global-only, both scopes)', async (
     CTX,
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  for (const scope of ['agent', 'template']) {
+  for (const scope of ['agent', 'global']) {
     const res = await configSet.execute('c1', { scope, patch: { injectionMode: 'lean', budgetChars: 300 } });
     assert.equal(res.details.ok, false, `${scope}: budget fields are not modifiable`);
     assert.match(res.content[0].text, /No modifiable fields/);
@@ -352,9 +352,14 @@ test('psyche_config_query reports the current state model', async () => {
   assert.match(text, /schedule/i);
   assert.match(text, /Injection mode: lean \(1200 chars/);
   assert.match(text, /refresh interval: 5 min/);
-  assert.match(text, /Emotion half-lives: joy 1\.5h.*sadness 8h.*calm none/);
+  assert.match(text, /Emotion half-lives \(7 non-calm emotions\): joy 1\.5h.*sadness 8h/);
+  assert.match(text, /Calm: remainder share = 1 − sum\(other 7\); no half-life, not configurable and never set via psyche_feel/);
+  assert.doesNotMatch(text, /calm none/);
+  assert.match(text, /Emotion accrual: disgust \(aversion\/annoyance\) \+0\.05% per text char; \+0\.05% per voice char; \+0\.02% per sticker; \+1% per other media item \(saturating transfer from calm/);
+  assert.match(text, /Sleepiness: text \+0\.02\/char; voice \+0\.02\/char; sticker \+0\.01\/item; other media \+0\.5\/item/);
   assert.match(text, /Voice output: off/);
   assert.match(text, /Sticker output: off/);
+  assert.match(text, /Whitelist: main \(editable only in openclaw\.json\)/, 'whitelist entries are visible, not just a count');
 });
 
 test('configSet: stickersOutput is an agent-only switch', async () => {
@@ -370,7 +375,7 @@ test('configSet: stickersOutput is an agent-only switch', async () => {
   assert.equal(mem.get('agent:main').stickersOutput, true);
   assert.match(agentRes.content[0].text, /stickersOutput/);
 
-  const templateRes = await configSet.execute('c2', { scope: 'template', patch: { stickersOutput: true } });
+  const templateRes = await configSet.execute('c2', { scope: 'global', patch: { stickersOutput: true } });
   assert.equal(templateRes.details.ok, true);
   assert.equal(nextCfg.stickersOutput, false, 'stickersOutput never enters the template');
   assert.match(templateRes.content[0].text, /stickersOutput/);
@@ -405,6 +410,34 @@ test('eventSet add without id: auto-generates id and writes (P1-8)', async () =>
   const evs = resolveAgentState(mem.get('agent:main'), cfg).randomEvents;
   assert.equal(evs.length, 1, 'new event should be written');
   assert.ok(evs[0].id, 'new event should auto-generate an id');
+});
+
+test('eventSet rejects out-of-range numbers instead of silently clamping', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store, mem } = makeStore(cfg);
+  const s = defaultAgentState('main', cfg);
+  s.randomEvents = [];
+  await store.set('main', s);
+  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
+  const eventSet = tools.find((t) => t.name === 'psyche_event_set');
+  const bad = [
+    { field: { probability: 2 }, frag: 'probability must be a number in 0..1' },
+    { field: { durationMinutes: -5 }, frag: 'durationMinutes must be a number in 1..1440' },
+    { field: { cooldownDays: 99 }, frag: 'cooldownDays must be a number in 0..30' },
+    { field: { sleepinessDelta: 999 }, frag: 'sleepinessDelta must be a number in -100..100' },
+    { field: { emotionDelta: { joy: 5 } }, frag: 'emotionDelta.joy must be in -1..1' },
+    { field: { emotionDelta: { joy: 0.1, sadness: 0.1, anger: 0.1, fear: 0.1 } }, frag: 'at most 3 emotions' },
+  ];
+  for (const item of bad) {
+    const res = await eventSet.execute('c1', {
+      action: 'add', entries: [{ name: 'X', text: 'x', cron: '0 9 * * *', ...item.field }],
+    });
+    const report = JSON.stringify(res.details);
+    assert.ok(report.includes('Event invalid') || report.includes(item.frag),
+      'must reject ' + JSON.stringify(item.field) + ', got: ' + report);
+  }
+  assert.equal(resolveAgentState(mem.get('agent:main'), cfg).randomEvents.length, 0,
+    'no out-of-range event written');
 });
 
 test('psyche_state_reset scope=emotions resets distribution (T-13)', async () => {
@@ -446,8 +479,8 @@ test('psyche_feel: a reported near-tie is sharpened once in the persisted state'
   await store.set('main', s);
   const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
   const feel = tools.find((t) => t.name === 'psyche_feel');
-  // tanh(1.4·0.17) ≈ 0.234 → anger 0.234 vs joy/sadness 0.20 → r ≈ 1.17, inside the cap-free zone.
-  const res = await feel.execute('c1', { deltas: { anger: 0.17 } });
+  // Normalized tanh(2.5·0.095) ≈ 0.236 → anger 0.236 vs joy/sadness 0.20 → r ≈ 1.18, inside the sharpening zone.
+  const res = await feel.execute('c1', { deltas: { anger: 0.095 } });
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
   const values = [st.emotions.joy, st.emotions.anger].sort((a, b) => b - a);
@@ -634,7 +667,7 @@ test('psyche_config_query reports the current settings without a change-history 
   assert.doesNotMatch(res.content[0].text, /Recent emotion changes:/);
 });
 
-test('configSet scope=template warns when writing fields locked in openclaw.json (P1)', async () => {
+test('configSet scope=global warns when writing fields locked in openclaw.json (P1)', async () => {
   const cfg = resolveConfig({ whitelist: ['main'], timezone: 'Asia/Shanghai' });
   const { store } = makeStore(cfg);
   const tools = createTools(
@@ -642,12 +675,12 @@ test('configSet scope=template warns when writing fields locked in openclaw.json
     CTX,
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'template', patch: { timezone: 'UTC' } });
+  const res = await configSet.execute('c1', { scope: 'global', patch: { timezone: 'UTC' } });
   assert.equal(res.details.ok, true);
   assert.match(res.content[0].text, /timezone.*openclaw\.json/);
 });
 
-// --- sleepinessCfg is flat now: a partial patch keeps other fields; no drift table to preserve ---
+// --- sleepinessCfg is flat: a partial patch keeps the other three rates; no drift table to preserve ---
 test('configSet scope=agent/template partial sleepinessCfg patch keeps the other fields', async () => {
   const cfg = resolveConfig({ whitelist: ['main'], sleepinessCfg: { drainPerReplyChar: 0.05 } });
   const { store, mem } = makeStore(cfg);
@@ -659,10 +692,13 @@ test('configSet scope=agent/template partial sleepinessCfg patch keeps the other
   // agent scope: a patch with an unknown key is sanitized away, effective config inherited on read
   const res = await configSet.execute('c1', { scope: 'agent', patch: { sleepinessCfg: { bogusField: { work: 5 } } } });
   assert.equal(res.details.ok, true);
-  assert.deepEqual(mem.get('agent:main').sleepinessCfg, { drainPerReplyChar: 0.05 });
+  assert.deepEqual(mem.get('agent:main').sleepinessCfg, {
+    drainPerReplyChar: 0.05, voiceDrainPerChar: 0.02,
+    stickerDrainPerItem: 0.01, mediaDrainPerItem: 0.5,
+  });
 });
 
-test('configSet scope=template partial sleepinessCfg patch preserves the global drain value', async () => {
+test('configSet scope=global partial sleepinessCfg patch preserves the global drain value', async () => {
   const cfg = resolveConfig({ whitelist: ['main'], sleepinessCfg: { drainPerReplyChar: 0.05 } });
   const { store } = makeStore(cfg);
   let nextCfg = cfg;
@@ -671,9 +707,25 @@ test('configSet scope=template partial sleepinessCfg patch preserves the global 
     CTX,
   );
   const configSet = tools.find((t) => t.name === 'psyche_config_set');
-  const res = await configSet.execute('c1', { scope: 'template', patch: { sleepinessCfg: { drainPerReplyChar: 0.02 } } });
+  const res = await configSet.execute('c1', { scope: 'global', patch: { sleepinessCfg: { drainPerReplyChar: 0.02 } } });
   assert.equal(res.details.ok, true);
   assert.equal(nextCfg.sleepinessCfg.drainPerReplyChar, 0.02);
+});
+
+test('configSet: disgustCfg is writable, partially merged and strictly validated', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], disgustCfg: { textPerChar: 0.1 } });
+  const { store, mem } = makeStore(cfg);
+  await store.set('main', defaultAgentState('main', cfg));
+  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {} }, CTX);
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+  const res = await configSet.execute('c1', { scope: 'agent', patch: { disgustCfg: { stickerPerItem: 0.05 } } });
+  assert.equal(res.details.ok, true);
+  assert.deepEqual(mem.get('agent:main').disgustCfg, {
+    textPerChar: 0.1, voicePerChar: 0.05, stickerPerItem: 0.05, mediaPerItem: 1,
+  });
+  const bad = await configSet.execute('c2', { patch: { disgustCfg: { textPerChar: -1 } } });
+  assert.equal(bad.details.ok, false);
+  assert.match(bad.content[0].text, /disgustCfg\.textPerChar/);
 });
 
 // --- Regression: admin-pinned scheduleItems must warn, never silently lose a global schedule write ---
@@ -837,6 +889,10 @@ test('configSet rejects invalid numeric/timezone values instead of silently clam
   const nested = [
     { patch: { sleepinessCfg: { drainPerReplyChar: -5 } }, field: 'sleepinessCfg.drainPerReplyChar' },
     { patch: { sleepinessCfg: { drainPerReplyChar: 999 } }, field: 'sleepinessCfg.drainPerReplyChar' },
+    { patch: { sleepinessCfg: { voiceDrainPerChar: -1 } }, field: 'sleepinessCfg.voiceDrainPerChar' },
+    { patch: { sleepinessCfg: { voiceDrainPerChar: 2 } }, field: 'sleepinessCfg.voiceDrainPerChar' },
+    { patch: { sleepinessCfg: { stickerDrainPerItem: 99 } }, field: 'sleepinessCfg.stickerDrainPerItem' },
+    { patch: { sleepinessCfg: { mediaDrainPerItem: -2 } }, field: 'sleepinessCfg.mediaDrainPerItem' },
     { patch: { emotions: { categories: [{ id: 'joy', halfLifeHours: -100 }] } }, field: 'halfLifeHours' },
     { patch: { emotions: { categories: [{ id: 'joy', halfLifeHours: 99999 }] } }, field: 'halfLifeHours' },
     { patch: { emotions: { categories: [{ id: 'calm', halfLifeHours: 5 }] } }, field: 'halfLifeHours' },
@@ -859,7 +915,10 @@ test('configSet rejects invalid numeric/timezone values instead of silently clam
     assert.ok(res.content[0].text.includes('Invalid '), item.field + ': should name the invalid field');
   }
   const ok = await configSet.execute('c1', { scope: 'agent', patch: {
-    refreshMinutes: 15, sleepiness: 42, sleepinessCfg: { drainPerReplyChar: 0.02 },
+    refreshMinutes: 15, sleepiness: 42, sleepinessCfg: {
+      drainPerReplyChar: 0.02, voiceDrainPerChar: 0.03,
+      stickerDrainPerItem: 0.02, mediaDrainPerItem: 0.4,
+    },
     emotions: { categories: [{ id: 'joy', halfLifeHours: 2.5 }] },
     voiceOutput: true, stickersOutput: false, randomEventsEnabled: false,
   } });
@@ -877,6 +936,12 @@ test('configSet randomEvents validates each entry strictly instead of silently r
     { events: [{ name: 'X', text: 'x', cron: 'not a cron' }], frag: 'Invalid cron syntax' },
     { events: [{ name: 'X', cron: '0 9 * * *' }], frag: 'Missing event text' },
     { events: [{ name: 'X', text: 'x', cron: '0 9 * * *', emotionDelta: { love: 0.5 } }], frag: 'Unknown emotionDelta key' },
+    { events: [{ name: 'X', text: 'x', cron: '0 9 * * *', probability: 2 }], frag: 'probability must be a number in 0..1' },
+    { events: [{ name: 'X', text: 'x', cron: '0 9 * * *', durationMinutes: -5 }], frag: 'durationMinutes must be a number in 1..1440' },
+    { events: [{ name: 'X', text: 'x', cron: '0 9 * * *', cooldownDays: 99 }], frag: 'cooldownDays must be a number in 0..30' },
+    { events: [{ name: 'X', text: 'x', cron: '0 9 * * *', sleepinessDelta: 999 }], frag: 'sleepinessDelta must be a number in -100..100' },
+    { events: [{ name: 'X', text: 'x', cron: '0 9 * * *', emotionDelta: { joy: 0.2, sadness: 0.2, anger: 0.2, fear: 0.2 } }], frag: 'at most 3 emotions' },
+    { events: [{ name: 'X', text: 'x', cron: '0 9 * * *', emotionDelta: { joy: 5 } }], frag: 'emotionDelta.joy must be in -1..1' },
     { events: [{ id: 'same', name: 'X', text: 'x', cron: '0 9 * * *' }, { id: 'same', name: 'Y', text: 'y', cron: '0 10 * * *' }], frag: 'duplicate id' },
   ];
   for (const item of bad) {
@@ -888,7 +953,7 @@ test('configSet randomEvents validates each entry strictly instead of silently r
   const stored = resolveAgentState(mem.get('agent:main'), cfg).randomEvents;
   assert.equal(stored.length, initialCount, 'rejected writes leave events untouched');
 
-  // Valid full array writes clean, normalized events (ids assigned, values clamped).
+  // Valid full array writes clean, normalized events (ids assigned, defaults filled).
   const good = await configSet.execute('c1', { scope: 'agent', patch: { randomEvents: [
     { name: 'Morning', text: 'a new day', cron: '0 9 * * *', probability: 0.4 },
   ] } });

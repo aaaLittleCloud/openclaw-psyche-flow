@@ -10,7 +10,7 @@
  * decay is settled on the next advance rather than silently discarded.
  */
 import crypto from 'node:crypto';
-import { clamp, laterTimestamp } from './utils.js';
+import { laterTimestamp } from './utils.js';
 import { applySchedule, formatScheduleText, validateEntry, isValidTimezone } from './schedule.js';
 import {
   sanitizeEvents, validateEventGroups, ensureEventIds, parseCron, RESERVED_EVENT_IDS, sanitizeEmotionDelta,
@@ -32,10 +32,10 @@ const NOT_WHITELISTED =
   'You are not on the psyche-flow whitelist. Ask the admin to add you to the whitelist in openclaw.json, or remove the psyche-flow tools from your tool allowlist.';
 
 /**
- * Merge a partial sleepinessCfg patch onto the current effective value. SleepinessCfg holds only
- * drainPerReplyChar (the drift rate lives on state), so a scalar merge suffices.
+ * Merge a partial per-medium rate patch (sleepinessCfg / disgustCfg) onto the current effective value.
+ * Both configs are flat sets of four rates, so a shallow merge suffices.
  */
-function mergeSleepinessCfgPatch(current: unknown, patch: unknown): Record<string, unknown> {
+function mergeRateCfgPatch(current: unknown, patch: unknown): Record<string, unknown> {
   const asRecord = (v: unknown): Record<string, unknown> | null =>
     (v && typeof v === 'object' && !Array.isArray(v)) ? v as Record<string, unknown> : null;
   return { ...(asRecord(current) ?? {}), ...(asRecord(patch) ?? {}) };
@@ -127,22 +127,28 @@ function validateEventEntry(raw: unknown, partial: boolean): ValidateEventEntryR
     } else entry.cron = e.cron.trim();
   } else if (!partial) problems.push('Missing cron');
 
+  const rangeField = (key: string, raw: unknown, lo: number, hi: number): number | null => {
+    const n = Number(raw);
+    if (typeof raw !== 'number' || !Number.isFinite(n) || n < lo || n > hi) {
+      problems.push(`${key} must be a number in ${lo}..${hi}`);
+      return null;
+    }
+    return n;
+  };
+
   if (e.probability !== undefined && e.probability !== null) {
-    const n = Number(e.probability);
-    if (!Number.isFinite(n)) problems.push('probability must be a number');
-    else entry.probability = clamp(n, 0, 1);
+    const n = rangeField('probability', e.probability, 0, 1);
+    if (n !== null) entry.probability = n;
   } else if (!partial) entry.probability = 0.5;
 
   if (e.cooldownDays !== undefined) {
-    const n = Number(e.cooldownDays);
-    if (!Number.isFinite(n)) problems.push('cooldownDays must be a number');
-    else entry.cooldownDays = clamp(n, 0, 30);
+    const n = rangeField('cooldownDays', e.cooldownDays, 0, 30);
+    if (n !== null) entry.cooldownDays = n;
   } else if (!partial) entry.cooldownDays = 0;
 
   if (e.durationMinutes !== undefined) {
-    const n = Number(e.durationMinutes);
-    if (!Number.isFinite(n)) problems.push('durationMinutes must be a number');
-    else entry.durationMinutes = clamp(n, 1, 1440);
+    const n = rangeField('durationMinutes', e.durationMinutes, 1, 1440);
+    if (n !== null) entry.durationMinutes = n;
   } else if (!partial) entry.durationMinutes = 1440;
 
   if (e.exclusiveGroup !== undefined) {
@@ -152,18 +158,23 @@ function validateEventEntry(raw: unknown, partial: boolean): ValidateEventEntryR
   } else if (!partial) entry.exclusiveGroup = '';
 
   if (e.emotionDelta !== undefined && e.emotionDelta !== null) {
-    if (typeof e.emotionDelta !== 'object' || Array.isArray(e.emotionDelta)) problems.push('emotionDelta must be an object');
-    else for (const [k, v] of Object.entries(e.emotionDelta as Record<string, unknown>)) {
-      if (!(DELTA_IDS as readonly string[]).includes(k)) problems.push(`Unknown emotionDelta key "${k}"`);
-      else if (!Number.isFinite(Number(v))) problems.push(`emotionDelta.${k} must be a number`);
+    if (typeof e.emotionDelta !== 'object' || Array.isArray(e.emotionDelta)) {
+      problems.push('emotionDelta must be an object');
+    } else {
+      const entries = Object.entries(e.emotionDelta as Record<string, unknown>);
+      if (entries.length > 3) problems.push('emotionDelta must have at most 3 emotions (same limit as psyche_feel)');
+      for (const [k, v] of entries) {
+        if (!(DELTA_IDS as readonly string[]).includes(k)) problems.push(`Unknown emotionDelta key "${k}"`);
+        else if (typeof v !== 'number' || !Number.isFinite(v)) problems.push(`emotionDelta.${k} must be a number`);
+        else if (v < -1 || v > 1) problems.push(`emotionDelta.${k} must be in -1..1`);
+      }
     }
     if (problems.length === 0) entry.emotionDelta = sanitizeEmotionDelta(e.emotionDelta);
   } else if (!partial) entry.emotionDelta = {};
 
   if (e.sleepinessDelta !== undefined && e.sleepinessDelta !== null) {
-    const n = Number(e.sleepinessDelta);
-    if (!Number.isFinite(n)) problems.push('sleepinessDelta must be a number');
-    else entry.sleepinessDelta = clamp(n, -100, 100);
+    const n = rangeField('sleepinessDelta', e.sleepinessDelta, -100, 100);
+    if (n !== null) entry.sleepinessDelta = n;
   } else if (!partial) entry.sleepinessDelta = 0;
 
   if (problems.length > 0) return { ok: false, error: problems.join('; ') };
@@ -257,7 +268,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
               voiceGain: { type: 'number', minimum: 0, maximum: 2, description: 'Voice quota multiplier while active (0..2, default 1)' },
               stickerGain: { type: 'number', minimum: 0, maximum: 2, description: 'Sticker quota multiplier while active (0..2, default 1)' },
             },
-            description: 'add requires title, start, end, sleepinessRate and one of weekday/date; update/remove need only id. All fields are validated at execution time.',
+            description: 'add requires title, start, end, sleepinessRate and one of weekday/date; update/remove need only id. Fields are checked by the tool schema and again at execution time.',
           },
         },
       },
@@ -356,7 +367,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_event_set */
   const eventSet: AnyTool = {
     name: 'psyche_event_set',
-    description: "Manage this agent's random events. cron: minute hour weekday date month (1=Mon…7=Sun; AND semantics; *, lists, ranges, steps). At each matching minute, probability (0..1) rolls a hit; exclusiveGroup probabilities must total ≤1. On hit, emotionDelta applies once with the same damping/top-3/calm-buffer rule as psyche_feel; sleepinessDelta applies directly; text shows until next roll or durationMinutes.",
+    description: "Manage this agent's random events. cron is 5 fields in this exact order: minute hour WEEKDAY date month (1=Mon…7=Sun; note weekday comes BEFORE date — unlike common cron). AND semantics; *, lists, ranges, steps. At each matching minute, probability (0..1) rolls a hit; exclusiveGroup probabilities must total ≤1. On hit, emotionDelta applies once (≤3 emotions, same damping/calm-remainder rule as psyche_feel); sleepinessDelta applies directly; text shows until next roll or durationMinutes.",
     parameters: {
       type: 'object',
       properties: {
@@ -370,14 +381,15 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
               name: { type: 'string', description: '1–50 chars' },
               text: { type: 'string', description: '≤200 chars' },
               cron: { type: 'string', description: 'minute hour weekday date month' },
-              probability: { type: 'number', description: 'Hit chance at matching minutes (0..1, default 0.5)' },
-              cooldownDays: { type: 'number', description: '0..30 (default 0)' },
-              durationMinutes: { type: 'number', description: '1..1440 (default 1440); ends at next roll if sooner' },
+              probability: { type: 'number', minimum: 0, maximum: 1, description: 'Hit chance at matching minutes (0..1, default 0.5)' },
+              cooldownDays: { type: 'number', minimum: 0, maximum: 30, description: '0..30 (default 0)' },
+              durationMinutes: { type: 'number', minimum: 1, maximum: 1440, description: '1..1440 (default 1440); ends at next roll if sooner' },
               exclusiveGroup: { type: 'string', description: 'Group with total probability ≤1, ≤50 chars' },
               emotionDelta: {
                 type: 'object',
                 additionalProperties: false,
-                description: 'Non-calm emotions, each −1..1 on hit; calm implicit.',
+                maxProperties: 3,
+                description: 'At most 3 non-calm emotions (same limit as psyche_feel), each −1..1 on hit; calm is the remainder, not a settable key.',
                 properties: {
                   joy: { type: 'number', minimum: -1, maximum: 1 },
                   sadness: { type: 'number', minimum: -1, maximum: 1 },
@@ -390,7 +402,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
               },
               sleepinessDelta: { type: 'number', minimum: -100, maximum: 100, description: 'One-shot change on hit; negative = more awake.' },
             },
-            description: 'add requires name, text, cron; update/remove need only id. All fields are validated at execution time.',
+            description: 'add requires name, text, cron; update/remove need only id. Fields are checked by the tool schema and again at execution time.'
           },
         },
       },
@@ -529,15 +541,15 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_set */
   const configSet: AnyTool = {
     name: 'psyche_config_set',
-    description: "Change settings. scope=agent (default) for this agent; scope=template for new-agent defaults. Patch keys: timezone, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, sleepiness (agent only), initialSleepiness (template only), voiceOutput (agent only), stickersOutput (agent only). Use psyche_feel for mood, never for sleepiness; whitelist and injectionMode are user-managed in openclaw.json.",
+    description: "Change settings. scope=agent (default) for this agent; scope=global for shared new-agent defaults. Patch keys: timezone, refreshMinutes (rounds the injected time label only, not update cadence), randomEventsEnabled, randomEvents, emotions, sleepinessCfg and disgustCfg (text/voice per character; sticker/other media per item; rates are 0..100 display points), sleepiness (current value, agent only), initialSleepiness (new-agent default, global only), voiceOutput (agent only), stickersOutput (agent only). Use psyche_feel for mood changes beyond the automatic disgust accrual, never for sleepiness; whitelist and injectionMode are user-managed in openclaw.json.",
     parameters: {
       type: 'object',
       properties: {
-        scope: { type: 'string', enum: ['agent', 'template'], description: 'agent (default) / template' },
+        scope: { type: 'string', enum: ['agent', 'global'], description: 'agent (default) / global (shared new-agent defaults)' },
         patch: {
           type: 'object',
           additionalProperties: true,
-          description: 'Keys: timezone, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, sleepiness, initialSleepiness, voiceOutput, stickersOutput; unknown keys reported',
+          description: 'Keys: timezone, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, disgustCfg, sleepiness, initialSleepiness, voiceOutput, stickersOutput; unknown keys reported',
         },
       },
       required: ['patch'],
@@ -550,8 +562,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
           return fail('patch must be an object');
         }
-        const scope = params.scope === 'template' ? 'template' : 'agent';
-        const allowed = ['timezone', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'initialSleepiness', 'sleepiness', 'voiceOutput', 'stickersOutput'];
+        const scope = params.scope === 'global' ? 'global' : 'agent';
+        const allowed = ['timezone', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'disgustCfg', 'initialSleepiness', 'sleepiness', 'voiceOutput', 'stickersOutput'];
         const filtered: Record<string, unknown> = {};
         const ignored: string[] = [];
         for (const key of Object.keys(patch as Record<string, unknown>)) {
@@ -621,11 +633,31 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         if ('sleepinessCfg' in filtered) {
           const sc = filtered.sleepinessCfg;
           if (!sc || typeof sc !== 'object' || Array.isArray(sc)) {
-            return fail(invalid('sleepinessCfg', sc, 'an object with drainPerReplyChar in 0..1'));
+            return fail(invalid('sleepinessCfg', sc, 'an object with drainPerReplyChar, voiceDrainPerChar (0..1) and stickerDrainPerItem, mediaDrainPerItem (0..20)'));
           }
-          if ('drainPerReplyChar' in sc) {
-            const err = numberField('sleepinessCfg.drainPerReplyChar', (sc as Record<string, unknown>).drainPerReplyChar, 0, 1);
-            if (err) return fail(err);
+          for (const [key, hi] of [
+            ['drainPerReplyChar', 1], ['voiceDrainPerChar', 1],
+            ['stickerDrainPerItem', 20], ['mediaDrainPerItem', 20],
+          ] as const) {
+            if (key in sc) {
+              const err = numberField(`sleepinessCfg.${key}`, (sc as Record<string, unknown>)[key], 0, hi);
+              if (err) return fail(err);
+            }
+          }
+        }
+        if ('disgustCfg' in filtered) {
+          const dc = filtered.disgustCfg;
+          if (!dc || typeof dc !== 'object' || Array.isArray(dc)) {
+            return fail(invalid('disgustCfg', dc, 'an object with textPerChar, voicePerChar (0..1) and stickerPerItem, mediaPerItem (0..20) display points'));
+          }
+          for (const [key, hi] of [
+            ['textPerChar', 1], ['voicePerChar', 1],
+            ['stickerPerItem', 20], ['mediaPerItem', 20],
+          ] as const) {
+            if (key in dc) {
+              const err = numberField(`disgustCfg.${key}`, (dc as Record<string, unknown>)[key], 0, hi);
+              if (err) return fail(err);
+            }
           }
         }
         if ('emotions' in filtered) {
@@ -662,8 +694,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
 
         const resolvedPatch: Record<string, unknown> = { ...filtered };
 
-        // scope=template: write the global template (defaults for new agents).
-        if (scope === 'template') {
+        // scope=global: write the global template (defaults for new agents).
+        if (scope === 'global') {
           if (!authorizedAgentId()) return fail(NOT_WHITELISTED);
           const templatePatch: Record<string, unknown> = { ...resolvedPatch };
           // Partial emotions override: inherit the current template categories when categories is missing,
@@ -674,7 +706,10 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           // Partial sleepinessCfg override: inherit the current template's sleepiness config so a partial
           // patch doesn't reset drainPerReplyChar.
           if (templatePatch.sleepinessCfg && typeof templatePatch.sleepinessCfg === 'object' && !Array.isArray(templatePatch.sleepinessCfg)) {
-            templatePatch.sleepinessCfg = mergeSleepinessCfgPatch(cfg.sleepinessCfg, templatePatch.sleepinessCfg);
+            templatePatch.sleepinessCfg = mergeRateCfgPatch(cfg.sleepinessCfg, templatePatch.sleepinessCfg);
+          }
+          if (templatePatch.disgustCfg && typeof templatePatch.disgustCfg === 'object' && !Array.isArray(templatePatch.disgustCfg)) {
+            templatePatch.disgustCfg = mergeRateCfgPatch(cfg.disgustCfg, templatePatch.disgustCfg);
           }
           // Agent-only fields never enter the template (sleepiness=set current sleepiness now; voiceOutput/stickersOutput=this agent's switches).
           const agentOnly = ['sleepiness', 'voiceOutput', 'stickersOutput'];
@@ -708,9 +743,15 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           // Partial sleepinessCfg override must inherit the AGENT's current effective sleepiness config
           // (not the global template), so a partial patch doesn't reset drainPerReplyChar.
           if (resolvedPatch.sleepinessCfg && typeof resolvedPatch.sleepinessCfg === 'object' && !Array.isArray(resolvedPatch.sleepinessCfg)) {
-            resolvedPatch.sleepinessCfg = mergeSleepinessCfgPatch(
+            resolvedPatch.sleepinessCfg = mergeRateCfgPatch(
               resolveAgentState(st, cfg).sleepinessCfg,
               resolvedPatch.sleepinessCfg,
+            );
+          }
+          if (resolvedPatch.disgustCfg && typeof resolvedPatch.disgustCfg === 'object' && !Array.isArray(resolvedPatch.disgustCfg)) {
+            resolvedPatch.disgustCfg = mergeRateCfgPatch(
+              resolveAgentState(st, cfg).disgustCfg,
+              resolvedPatch.disgustCfg,
             );
           }
           const next = resolveConfig({ ...cfg, ...resolvedPatch });
@@ -724,6 +765,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
             changed.push('emotions');
           }
           if ('sleepinessCfg' in filtered) { st.sleepinessCfg = next.sleepinessCfg; changed.push('sleepinessCfg'); }
+          if ('disgustCfg' in filtered) { st.disgustCfg = next.disgustCfg; changed.push('disgustCfg'); }
           // sleepiness is the current value (scope=agent); initialSleepiness is a template-only field.
           // Range already checked above, so no re-clamp here.
           if ('sleepiness' in filtered) {
@@ -731,7 +773,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
             st.sleepinessAt = Date.now();
             changed.push('sleepiness');
           }
-          const templateOnlyNote = 'initialSleepiness' in filtered ? 'initialSleepiness only applies to scope=template; ignored' : '';
+          const templateOnlyNote = 'initialSleepiness' in filtered ? 'initialSleepiness only applies to scope=global; ignored' : '';
           if ('voiceOutput' in filtered) { st.voiceOutput = next.voiceOutput; changed.push('voiceOutput'); }
           if ('stickersOutput' in filtered) { st.stickersOutput = next.stickersOutput; changed.push('stickersOutput'); }
           // Config edits leave emotions untouched, so updatedAt stays (see module note).
@@ -746,7 +788,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_query */
   const configQuery: AnyTool = {
     name: 'psyche_config_query',
-    description: "Inspect current settings: timezone, refresh interval, injection mode, per-emotion half-lives, mood model, sleepiness sources, random events, voice/sticker output and whitelist status.",
+    description: "Inspect current settings: timezone, refresh interval, injection mode, per-emotion half-lives, mood model, disgust accrual, sleepiness sources, random events, voice/sticker output and whitelist entries.",
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_toolCallId, _params) {
       try {
@@ -755,20 +797,23 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         if (!agent) return fail(NOT_WHITELISTED);
         const st = resolveAgentState(agent.state, cfg);
         const halfLives = st.emotionCategories
-          .map((c) => `${c.id} ${c.halfLifeHours === null ? 'none' : `${c.halfLifeHours}h`}`)
+          .filter((c) => c.id !== 'calm')
+          .map((c) => `${c.id} ${c.halfLifeHours === null ? 'n/a' : `${c.halfLifeHours}h`}`)
           .join(', ');
         const lines = [
           `Timezone: ${st.timezone}; refresh interval: ${st.refreshMinutes} min (rounds the injected time label only, not the update cadence)`,
           `Injection mode: ${cfg.injectionMode} (${INJECTION_LIMITS[cfg.injectionMode]} chars; set in openclaw.json, agents cannot change it)`,
-          `Emotion half-lives: ${halfLives}`,
-          `Emotion state: instant changes are reported by you via psyche_feel (≤3 emotions/call); the schedule never sets emotions — between changes each decays by its own half-life`,
-          `Sleepiness: +${st.sleepinessCfg.drainPerReplyChar} per reply character; each slot's sleepinessRate drives it toward 100 (+)/0 (−) while active; psyche_feel never sets it`,
+          `Emotion half-lives (7 non-calm emotions): ${halfLives}`,
+          `Calm: remainder share = 1 − sum(other 7); no half-life, not configurable and never set via psyche_feel`,
+          `Emotion state: instant changes are reported by you via psyche_feel (≤3 non-calm emotions/call); the schedule never sets emotions — between changes each decays by its own half-life`,
+          `Emotion accrual: disgust (aversion/annoyance) +${st.disgustCfg.textPerChar}% per text char; +${st.disgustCfg.voicePerChar}% per voice char; +${st.disgustCfg.stickerPerItem}% per sticker; +${st.disgustCfg.mediaPerItem}% per other media item (saturating transfer from calm; not re-reported via psyche_feel)`,
+          `Sleepiness: text +${st.sleepinessCfg.drainPerReplyChar}/char; voice +${st.sleepinessCfg.voiceDrainPerChar}/char; sticker +${st.sleepinessCfg.stickerDrainPerItem}/item; other media +${st.sleepinessCfg.mediaDrainPerItem}/item; each slot's sleepinessRate drives it toward 100 (+)/0 (−) while active`,
           `Random events: ${st.randomEventsEnabled ? 'on' : 'off'}, ${st.randomEvents.length} total`,
           `Voice output: ${st.voiceOutput ? 'on' : 'off'}`,
           `Sticker output: ${st.stickersOutput ? 'on' : 'off'}`,
         ];
-        const wl = cfg.allSessions ? 'all agents' : `${cfg.whitelist.length} agents`;
-        lines.push(`Whitelist: ${wl} (the whitelist can only be edited in openclaw.json)`);
+        const wl = cfg.allSessions ? 'all agents' : cfg.whitelist.length > 0 ? cfg.whitelist.join(', ') : 'none';
+        lines.push(`Whitelist: ${wl} (editable only in openclaw.json)`);
         return ok(lines.join('\n'));
       } catch (error) {
         return fail(`Query failed: ${(error as Error)?.message ?? String(error)}`);
@@ -850,7 +895,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   const feel: AnyTool = {
     name: 'psyche_feel',
     description:
-      "Report a real instant mood change. Call in the same turn as the change, alongside other tools. deltas: only changed non-calm emotions (≤3 keys, −1..1, + = stronger); calm implicit. Small changes are nudged, large ones compressed; applied now. When one emotion rises, ease its opposite too (more joy, less anger or sadness) — the ≤3 keys can cover both sides. Sleepiness is never set here.",
+      "Report a real instant mood change. Call in the same turn as the change, alongside other tools. deltas: only changed non-calm emotions (≤3 keys, −1..1, + = stronger); calm is the remainder, not a settable key. Small changes get a smooth boost and a full ±1 delta keeps full strength; applied now. When one emotion rises, ease its opposite too (more joy, less anger or sadness) — the ≤3 keys can cover both sides. Disgust covers both aversion and annoyance. It also accrues automatically from output; don't re-report that part here.",
     parameters: {
       type: 'object',
       properties: {

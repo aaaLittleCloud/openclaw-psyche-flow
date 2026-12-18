@@ -275,8 +275,8 @@ export function validateEventGroups(events: unknown): EventGroupsValidation {
 
 /**
  * Record one event's occurrence: append its active effect (text + expiry) and apply its one-shot
- * deltas. Emotion deltas go through the SAME path as psyche_feel — applyMoodDeltas applies tanh
- * damping, caps at 3 emotions by |delta|, lets calm buffer the change, and projects onto the simplex.
+ * deltas. Emotion deltas go through the SAME path as psyche_feel — applyMoodDeltas applies the same
+ * damped delta, caps at 3 emotions by |delta|, lets calm buffer the change, and projects onto the simplex.
  * The sleepiness delta is still applied directly (clamped to 0..100): the model cannot write
  * sleepiness via psyche_feel, but a scheduled event may nudge it once.
  */

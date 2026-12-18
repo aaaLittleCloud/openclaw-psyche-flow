@@ -5,27 +5,44 @@
  *  ① schedule rate — while a schedule slot is active, its signed sleepinessRate drives sleepiness toward
  *     one of the two limits: positive → 100, negative → 0, zero holds. The approach is exponential, so a
  *     limit is neared smoothly and never overshot; outside a slot sleepiness holds.
- *  ② reply fatigue ("drain") — replies ADD sleepiness per character (sleepinessCfg.drainPerReplyChar);
- *     "drain" means energy drain, so it raises the sleepiness value and never lowers it.
+ *  ② output fatigue ("drain") — typed text adds sleepiness per character
+ *     (sleepinessCfg.drainPerReplyChar), voice per spoken character (sleepinessCfg.voiceDrainPerChar),
+ *     stickers per item (sleepinessCfg.stickerDrainPerItem), and other media per item
+ *     (sleepinessCfg.mediaDrainPerItem). Voice text is billed to voice, not to typed text as well,
+ *     so one utterance is never charged twice. "Drain" means energy drain, so it raises the sleepiness
+ *     value and never lowers it.
  * The model can never write sleepiness directly. Pure functions, never throw; values have 2 decimals
  * at the display boundary, full double precision in between.
  */
 import { clamp, num } from './utils.js';
 
-/** Sleepiness config: reply drain rate. */
+/** Sleepiness config: per-medium fatigue rates. */
 export interface SleepinessCfg {
+  /** Typed text: sleepiness added per character. */
   drainPerReplyChar: number;
+  /** Voice: sleepiness added per spoken character (voice text is not also billed as typed text). */
+  voiceDrainPerChar: number;
+  /** Stickers: sleepiness added per sticker item. */
+  stickerDrainPerItem: number;
+  /** Other media (image/file/video): sleepiness added per item. */
+  mediaDrainPerItem: number;
 }
 
 /**
- * Sanitize sleepiness config: drainPerReplyChar 0..1, default 0.01 (added per reply char).
+ * Sanitize sleepiness config. Text and voice rates are 0..1 per character; sticker is 0..20 per item;
+ * other media is 0..20 per item. Defaults: 0.02 / 0.02 / 0.01 / 0.5.
  */
 export function sanitizeSleepinessCfg(raw: unknown): SleepinessCfg {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
-  return { drainPerReplyChar: num(r.drainPerReplyChar, 0.01, 0, 1) };
+  return {
+    drainPerReplyChar: num(r.drainPerReplyChar, 0.02, 0, 1),
+    voiceDrainPerChar: num(r.voiceDrainPerChar, 0.02, 0, 1),
+    stickerDrainPerItem: num(r.stickerDrainPerItem, 0.01, 0, 20),
+    mediaDrainPerItem: num(r.mediaDrainPerItem, 0.5, 0, 20),
+  };
 }
 
-/** Minimal state shape consumable by drainForReply. */
+/** Minimal state shape consumable by drainForTurn. */
 export interface SleepinessStateLike {
   sleepiness?: unknown;
 }
@@ -49,11 +66,48 @@ export function advanceSleepiness(current: unknown, rate: unknown, dtHours: unkn
   return clamp(limit + (v - limit) * Math.exp(-Math.abs(r) * dt), 0, 100);
 }
 
-/** Reply fatigue ("drain"): sleepiness += textLength·drainPerReplyChar (energy drain → more sleepiness), clamped 0..100. Full double precision. */
-export function drainForReply(state: SleepinessStateLike, cfg: unknown, textLength: unknown): number {
+/** Per-medium output counts for one completed agent turn. */
+export interface OutputDrainCounts {
+  /** Typed-text characters, excluding characters already billed as voice. */
+  textLength?: number;
+  /** Spoken characters; billed with voiceDrainPerChar, never with drainPerReplyChar. */
+  voiceChars?: number;
+  /** Sticker items, billed with stickerDrainPerItem. */
+  stickerCount?: number;
+  /** Other media items (image/file/video), billed with mediaDrainPerItem. */
+  mediaCount?: number;
+}
+
+/** Fully materialized per-medium counts returned by the host hook. */
+export interface TurnOutputCounts {
+  textLength: number;
+  voiceChars: number;
+  stickerCount: number;
+  mediaCount: number;
+}
+
+/**
+ * Output fatigue ("drain") across media: each count is billed with its own rate and the total is added
+ * to sleepiness, clamped 0..100. Voice text is passed as voiceChars, not textLength, so it is never
+ * double-billed. Full double precision; negative / non-finite counts are treated as zero.
+ */
+export function drainForTurn(
+  state: SleepinessStateLike,
+  cfg: unknown,
+  counts: OutputDrainCounts,
+): number {
   const c = sanitizeSleepinessCfg(cfg);
   const st = (state && typeof state === 'object' && !Array.isArray(state)) ? state as Record<string, unknown> : {};
-  const len = Number.isFinite(textLength as number) ? Math.max(0, Number(textLength)) : 0;
+  const src = (counts && typeof counts === 'object' && !Array.isArray(counts))
+    ? counts as Record<string, unknown> : {};
+  const nonNegative = (v: unknown): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, n) : 0;
+  };
   const v = Number.isFinite(Number(st.sleepiness)) ? clamp(Number(st.sleepiness), 0, 100) : 0;
-  return clamp(v + len * c.drainPerReplyChar, 0, 100);
+  const drain = nonNegative(src.textLength) * c.drainPerReplyChar
+    + nonNegative(src.voiceChars) * c.voiceDrainPerChar
+    + nonNegative(src.stickerCount) * c.stickerDrainPerItem
+    + nonNegative(src.mediaCount) * c.mediaDrainPerItem;
+  return clamp(v + drain, 0, 100);
 }

@@ -3,7 +3,7 @@
  *
  * The global template is "the initial value for all agents", and reset (psyche_state_reset)
  * restores to it too. Template fields editable by tools (timezone/refreshMinutes/
- * emotions/sleepinessCfg/initialSleepiness/randomEventsEnabled/randomEvents) must
+ * emotions/sleepinessCfg/disgustCfg/initialSleepiness/randomEventsEnabled/randomEvents) must
  * survive restarts, so they are persisted in a separate openKeyedStoreV2 namespace.
  *
  * The global master schedule (scheduleItems) is persisted in its OWN namespace/key, separate from
@@ -15,6 +15,7 @@
 import { resolveConfig, type ResolvedConfig } from './config.js';
 import type { EmotionConfig } from './emotions.js';
 import type { SleepinessCfg } from './energy.js';
+import type { DisgustCfg } from './disgust.js';
 import type { RandomEvent } from './types.js';
 import { sanitizeScheduleItems, type ScheduleItem } from './schedule.js';
 import type { KeyedStoreBackend } from './state-store.js';
@@ -27,6 +28,7 @@ export interface TemplateState {
   refreshMinutes: number;
   emotions: EmotionConfig;
   sleepinessCfg: SleepinessCfg;
+  disgustCfg: DisgustCfg;
   initialSleepiness: number;
   randomEventsEnabled: boolean;
   randomEvents: RandomEvent[];
@@ -34,7 +36,7 @@ export interface TemplateState {
 
 /** Persistable template field keys (tool-editable fields that must survive restarts). */
 export const TEMPLATE_FIELD_KEYS = [
-  'timezone', 'refreshMinutes', 'emotions', 'sleepinessCfg',
+  'timezone', 'refreshMinutes', 'emotions', 'sleepinessCfg', 'disgustCfg',
   'initialSleepiness', 'randomEventsEnabled', 'randomEvents',
 ] as const;
 
@@ -46,6 +48,7 @@ export function templateFromConfig(cfg: ResolvedConfig): TemplateState {
     refreshMinutes: cfg.refreshMinutes,
     emotions: cfg.emotions,
     sleepinessCfg: cfg.sleepinessCfg,
+    disgustCfg: cfg.disgustCfg,
     initialSleepiness: cfg.initialSleepiness,
     randomEventsEnabled: cfg.randomEventsEnabled,
     randomEvents: cfg.randomEvents,

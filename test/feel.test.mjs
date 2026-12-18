@@ -36,9 +36,9 @@ test('psyche_feel: instant deltas apply immediately (damped) and persist', async
   });
   assert.equal(res.details.ok, true);
   const st = mem.get('agent:main');
-  // tanh damping: 0.3 → tanh(0.42) ≈ 0.3969; 0.1 → tanh(0.14) ≈ 0.1391; calm absorbs.
-  assert.ok(Math.abs(st.emotions.joy - Math.tanh(0.42)) < 1e-12);
-  assert.ok(Math.abs(st.emotions.surprise - Math.tanh(0.14)) < 1e-12);
+  // Normalized tanh damping: 0.3 → tanh(0.75)/tanh(2.5) ≈ 0.6438; 0.1 → ≈ 0.2482; calm absorbs.
+  assert.ok(Math.abs(st.emotions.joy - Math.tanh(0.75) / Math.tanh(2.5)) < 1e-12);
+  assert.ok(Math.abs(st.emotions.surprise - Math.tanh(0.25) / Math.tanh(2.5)) < 1e-12);
   assert.ok(st.emotions.calm >= 0);
   assert.equal(('emotionGrowth' in st), false);
   assert.equal(('sleepinessRate' in st), false);

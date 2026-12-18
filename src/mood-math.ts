@@ -9,8 +9,8 @@
  *  - All intermediate math is double precision. Rounding happens ONLY at the display boundary
  *    (displayShares / integer percents), never inside the decay chain — otherwise the exponential
  *    semigroup identity decay(t1+t2) = decay(decay(t1), t2) is destroyed.
- *  - Instant delta damping is g(d) = tanh(1.4·d): odd, monotone, smooth, slope 1.4 at 0 (small
- *    changes get a small boost), saturating below 1 for |d| ≤ 1.
+ *  - Instant delta damping is g(d) = tanh(2.5·d) / tanh(2.5): odd, monotone, smooth, steeper than
+ *    linear through the middle, and exactly ±1 at |d| = 1 so a full delta keeps its full strength.
  */
 import { DELTA_IDS } from './emotions.js';
 import { clamp } from './utils.js';
@@ -99,14 +99,18 @@ export function displayShares(values: unknown): Record<string, number> {
 }
 
 /**
- * Damping on a signed instant delta d ∈ [-1,1]: g(d) = tanh(1.4·d).
- * Small changes get a 1.4× slope at the origin; large changes saturate smoothly (<0.89 at |d|=1).
+ * Damping on a signed instant delta d ∈ [-1,1]: g(d) = tanh(2.5·d) / tanh(2.5).
+ * Normalizing by tanh(2.5) keeps the curve smooth and odd while giving the middle range a stronger
+ * response and the boundary its full ±1, instead of capping a maximum delta at ~0.885.
  * Full double precision — rounding belongs at the display boundary, not here.
  */
+const DAMP_K = 2.5;
+const DAMP_NORM = Math.tanh(DAMP_K);
+
 export function dampedDelta(raw: unknown): number {
   if (raw === undefined || raw === null || !Number.isFinite(Number(raw))) return 0;
   const d = clamp(Number(raw), -1, 1);
-  return Math.tanh(1.4 * d);
+  return Math.tanh(DAMP_K * d) / DAMP_NORM;
 }
 
 /**

@@ -19,7 +19,7 @@ import type { AgentState } from './types.js';
 import { advanceEmotionState } from './advance.js';
 import { advanceSleepiness } from './energy.js';
 import {
-  currentActivity, formatItem, formatScheduleText,
+  currentActivity, formatItem, formatScheduleText, upcoming,
   type CurrentActivity, type ScheduleItem,
 } from './schedule.js';
 import { displayShares } from './mood-math.js';
@@ -94,17 +94,26 @@ function moodSummary(shown: Record<string, number>): string {
 }
 
 const whitelistLabel = (config: ResolvedConfig): string =>
-  config.allSessions ? 'all sessions' : `${config.whitelist.length} agent(s)`;
+  config.allSessions ? 'all sessions' : config.whitelist.length > 0 ? config.whitelist.join(', ') : 'none';
 
 /** Concise status: a short snapshot, not a config dump. */
 function renderStatus(state: AgentState, config: ResolvedConfig, now: number): string {
   const s = settleSnapshot(state, config, now);
+  const items = [...config.scheduleItems, ...state.scheduleItems];
+  // "Next" means the next occurrence after the current one; the current entry is already shown as
+  // activity, so showing it again here would be the same duplicate as in the old verbose view.
+  const next = upcoming(items, now, s.resolved.timezone, 5)
+    .find((u) => !(u.label === 'Today' && s.act.kind === 'item' && u.item === s.act.item));
+  const nextText = next
+    ? ` · next: ${next.label === 'Today' ? '' : `${next.label} `}${formatItem(next.item)}`
+    : '';
   return [
     'PsycheFlow status:',
     `  agent: ${state.agentId} · whitelist: ${whitelistLabel(config)} · timezone: ${s.resolved.timezone}`,
     `  mood: ${moodSummary(displayShares(s.emotions))}`,
-    `  sleepiness: ${s.sleepiness.toFixed(2)}/100 · activity: ${s.act.kind === 'item' ? formatItem(s.act.item) : 'free time now'}`,
-    `  schedule: ${config.scheduleItems.length} global + ${state.scheduleItems.length} agent · events: ${s.resolved.randomEventsEnabled ? 'on' : 'off'} (${s.resolved.randomEvents.length})`,
+    `  sleepiness: ${s.sleepiness.toFixed(2)}/100`,
+    `  activity: ${s.act.kind === 'item' ? formatItem(s.act.item) : 'free time now'}`,
+    `  schedule: ${config.scheduleItems.length} global + ${state.scheduleItems.length} agent · events: ${s.resolved.randomEventsEnabled ? 'on' : 'off'} (${s.resolved.randomEvents.length})${nextText}`,
     '  Details: /psyche verbose · /psyche help',
   ].join('\n');
 }
@@ -143,6 +152,13 @@ function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): 
     'sleepinessCfg', 'timezone', 'refreshMinutes', 'emotionCategories',
     'randomEvents', 'randomEventsEnabled', 'voiceOutput', 'stickersOutput',
   ].filter((k) => (state as unknown as Record<string, unknown>)[k] !== undefined);
+  // Reuse the shared day renderer, but drop its "In progress" marker (Activity already shows the
+  // current entry) and indent the whole block so it sits under the Schedule heading like other fields.
+  const scheduleText = formatScheduleText([...config.scheduleItems, ...state.scheduleItems], 'today', now, r.timezone)
+    .replace(/^- In progress: /gm, '- ')
+    .split('\n')
+    .map((line) => (line === '' ? '' : `  ${line}`))
+    .join('\n');
 
   return [
     `PsycheFlow — detailed state (${iso(now)})`,
@@ -172,7 +188,7 @@ function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): 
     `  agent overrides: ${overrideKeys.length > 0 ? overrideKeys.join(', ') : 'none'}`,
     '',
     `Schedule: ${config.scheduleItems.length} global + ${state.scheduleItems.length} agent`,
-    formatScheduleText([...config.scheduleItems, ...state.scheduleItems], 'today', now, r.timezone),
+    scheduleText,
   ].join('\n');
 }
 

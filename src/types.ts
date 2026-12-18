@@ -5,6 +5,7 @@
  */
 import type { EmotionMap, EmotionCategory, DeltaId } from './emotions.js';
 import type { SleepinessCfg } from './energy.js';
+import type { DisgustCfg } from './disgust.js';
 import type { ScheduleItem } from './schedule.js';
 
 /** Per-emotion one-shot delta applied when a random event fires (values are added to the distribution). */
@@ -54,6 +55,7 @@ export interface AgentState {
   sleepiness: number;
   sleepinessAt: number;
   sleepinessCfg?: SleepinessCfg;
+  disgustCfg?: DisgustCfg;
   timezone?: string;
   refreshMinutes?: number;
   emotions: EmotionMap;

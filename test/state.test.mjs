@@ -62,12 +62,20 @@ test('sanitizeAgentState: keeps and cleans explicit overrides; invalid scalar re
   assert.equal(cleaned.refreshMinutes, undefined, 'invalid refreshMinutes should revert to unset');
   // fields not provided stay unset
   assert.equal(cleaned.sleepinessCfg, undefined);
+  assert.equal(cleaned.disgustCfg, undefined);
 });
 
-test('sanitizeAgentState: cleans object overrides when present (sleepinessCfg keeps only drainPerReplyChar)', () => {
+test('sanitizeAgentState: cleans object overrides when present (sleepinessCfg keeps only the four rates)', () => {
   const raw = { ...defaultAgentState('s1'), sleepinessCfg: { drainPerReplyChar: 0.05, idlePerHour: 9 } };
   const cleaned = sanitizeAgentState(raw);
-  assert.deepEqual(cleaned.sleepinessCfg, { drainPerReplyChar: 0.05 }, 'unknown keys removed');
+  assert.deepEqual(cleaned.sleepinessCfg, {
+    drainPerReplyChar: 0.05, voiceDrainPerChar: 0.02,
+    stickerDrainPerItem: 0.01, mediaDrainPerItem: 0.5,
+  }, 'unknown keys removed, missing rates filled with defaults');
+  const withDisgust = sanitizeAgentState({ ...defaultAgentState('s1'), disgustCfg: { textPerChar: 0.1, bogus: 9 } });
+  assert.deepEqual(withDisgust.disgustCfg, {
+    textPerChar: 0.1, voicePerChar: 0.05, stickerPerItem: 0.02, mediaPerItem: 1,
+  }, 'disgust rates are sanitized independently');
 });
 
 test('sanitizeAgentState: unknown fields are dropped from persisted state', () => {
@@ -93,7 +101,10 @@ test('resolveAgentState: unset fields fall back to global, explicit override win
   assert.equal(cfg.injectionMode, 'max');
   assert.equal(r.voiceOutput, true);
   assert.equal(r.stickersOutput, true);
-  assert.equal(r.sleepinessCfg.drainPerReplyChar, 0.01);
+  assert.equal(r.sleepinessCfg.drainPerReplyChar, 0.02);
+  assert.equal(r.disgustCfg.textPerChar, 0.05);
+  s.disgustCfg = { textPerChar: 0.1, voicePerChar: 0.05, stickerPerItem: 0.02, mediaPerItem: 1 };
+  assert.equal(resolveAgentState(s, cfg).disgustCfg.textPerChar, 0.1, 'explicit disgust override wins');
 
   // explicit override wins over global
   s.timezone = 'Asia/Shanghai';

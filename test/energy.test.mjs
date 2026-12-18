@@ -1,14 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitizeSleepinessCfg, advanceSleepiness, drainForReply } from '../src/energy.ts';
+import { sanitizeSleepinessCfg, advanceSleepiness, drainForTurn } from '../src/energy.ts';
 
 const HOUR = 3600_000;
 
-test('sanitizeSleepinessCfg: non-object returns defaults, drainPerReplyChar clamped', () => {
-  assert.deepEqual(sanitizeSleepinessCfg(null), { drainPerReplyChar: 0.01 });
-  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: 9 }), { drainPerReplyChar: 1 });
-  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: -1 }), { drainPerReplyChar: 0 });
-  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: 0.05 }), { drainPerReplyChar: 0.05 });
+test('sanitizeSleepinessCfg: non-object returns defaults, each rate clamped to its own range', () => {
+  const defaults = {
+    drainPerReplyChar: 0.02, voiceDrainPerChar: 0.02,
+    stickerDrainPerItem: 0.01, mediaDrainPerItem: 0.5,
+  };
+  assert.deepEqual(sanitizeSleepinessCfg(null), defaults);
+  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: 9, voiceDrainPerChar: 9 }), { ...defaults, drainPerReplyChar: 1, voiceDrainPerChar: 1 });
+  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: -1, stickerDrainPerItem: -3, mediaDrainPerItem: -1 }), { ...defaults, drainPerReplyChar: 0, stickerDrainPerItem: 0, mediaDrainPerItem: 0 });
+  assert.deepEqual(sanitizeSleepinessCfg({ drainPerReplyChar: 0.05, voiceDrainPerChar: 0.03, stickerDrainPerItem: 2, mediaDrainPerItem: 1.5 }), {
+    drainPerReplyChar: 0.05, voiceDrainPerChar: 0.03, stickerDrainPerItem: 2, mediaDrainPerItem: 1.5,
+  });
 });
 
 test('advanceSleepiness: signed rate nears the correct limit exponentially, fast early / slow near limit', () => {
@@ -52,13 +58,16 @@ test('advanceSleepiness: magnitude of rate controls speed; invalid inputs are be
   assert.ok(advanceSleepiness(30, -1, 'x') === 30, 'invalid dt → holds');
 });
 
-test('drainForReply: adds sleepiness per character (positive=sleepier), clamps, no mutation', () => {
-  const cfg = { drainPerReplyChar: 0.01 };
-  const st = { sleepiness: 25 };
-  assert.ok(Math.abs(drainForReply(st, cfg, 1000) - 35) < 1e-9);
-  assert.equal(st.sleepiness, 25);
-  assert.equal(drainForReply({ sleepiness: 95 }, cfg, 20000), 100);
-  assert.equal(drainForReply({ sleepiness: 25 }, cfg, -5), 25);
-  // full double precision: no mid-flight rounding
-  assert.ok(Math.abs(drainForReply({ sleepiness: 20 }, cfg, 3) - 20.03) < 1e-9);
+test('drainForTurn: text/voice per character, sticker/media per item; voice is not text', () => {
+  const cfg = {
+    drainPerReplyChar: 0.02, voiceDrainPerChar: 0.02,
+    stickerDrainPerItem: 0.01, mediaDrainPerItem: 0.5,
+  };
+  const counts = { textLength: 100, voiceChars: 200, stickerCount: 3, mediaCount: 2 };
+  // 2 + 4 + 0.03 + 1 = 7.03
+  assert.ok(Math.abs(drainForTurn({ sleepiness: 10 }, cfg, counts) - 17.03) < 1e-9);
+  // Omitting textLength is how the caller avoids double-billing voice text.
+  assert.ok(Math.abs(drainForTurn({ sleepiness: 10 }, cfg, { voiceChars: 200 }) - 14) < 1e-9);
+  assert.equal(drainForTurn({ sleepiness: 99.9 }, cfg, { mediaCount: 10 }), 100);
+  assert.equal(drainForTurn({ sleepiness: 20 }, cfg, { textLength: -5, stickerCount: NaN }), 20);
 });

@@ -7,6 +7,7 @@
 import { deepFreeze, num } from './utils.js';
 import { sanitizeEmotionConfig } from './emotions.js';
 import { sanitizeSleepinessCfg, type SleepinessCfg } from './energy.js';
+import { sanitizeDisgustCfg, type DisgustCfg } from './disgust.js';
 import { sanitizeScheduleItems, isValidTimezone, type ScheduleItem } from './schedule.js';
 import { sanitizeEvents, ensureEventIds, type RandomEvent } from './events.js';
 
@@ -43,7 +44,18 @@ export const DEFAULTS = deepFreeze({
   whitelist: [] as string[],
   injectionMode: 'standard' as InjectionMode,
   refreshMinutes: 5,
-  sleepinessCfg: { drainPerReplyChar: 0.01 } as SleepinessCfg,
+  sleepinessCfg: {
+    drainPerReplyChar: 0.02,
+    voiceDrainPerChar: 0.02,
+    stickerDrainPerItem: 0.01,
+    mediaDrainPerItem: 0.5,
+  } as SleepinessCfg,
+  disgustCfg: {
+    textPerChar: 0.05,
+    voicePerChar: 0.05,
+    stickerPerItem: 0.02,
+    mediaPerItem: 1,
+  } as DisgustCfg,
   initialSleepiness: 0,
   randomEventsEnabled: true,
   randomEvents: [
@@ -77,6 +89,7 @@ export interface ResolvedConfig {
   refreshMinutes: number;
   emotions: ReturnType<typeof sanitizeEmotionConfig>;
   sleepinessCfg: SleepinessCfg;
+  disgustCfg: DisgustCfg;
   initialSleepiness: number;
   scheduleItems: ScheduleItem[];
   randomEventsEnabled: boolean;
@@ -117,6 +130,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     refreshMinutes: Math.round(num(r.refreshMinutes, DEFAULTS.refreshMinutes, 1, 60)),
     emotions: sanitizeEmotionConfig(r.emotions),
     sleepinessCfg: sanitizeSleepinessCfg(r.sleepinessCfg),
+    disgustCfg: sanitizeDisgustCfg(r.disgustCfg),
     initialSleepiness: Math.round(num(r.initialSleepiness, DEFAULTS.initialSleepiness, 0, 100)),
     scheduleItems: sanitizeScheduleItems(r.scheduleItems),
     randomEventsEnabled: typeof r.randomEventsEnabled === 'boolean' ? r.randomEventsEnabled : DEFAULTS.randomEventsEnabled,

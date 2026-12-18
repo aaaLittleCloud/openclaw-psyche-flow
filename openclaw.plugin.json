@@ -85,7 +85,21 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness per reply character (0..1); psyche_feel never sets sleepiness." }
+          "drainPerReplyChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness per typed character (0..1); voice text is not also billed here." },
+          "voiceDrainPerChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness per spoken character (0..1); voice text replaces typed-text billing." },
+          "stickerDrainPerItem": { "type": "number", "minimum": 0, "maximum": 20, "description": "Sleepiness per sticker item (0..20)." },
+          "mediaDrainPerItem": { "type": "number", "minimum": 0, "maximum": 20, "description": "Sleepiness per other media item — image/file/video (0..20)." }
+        }
+      },
+      "disgustCfg": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Rates for automatic disgust accrual from output. Disgust covers both aversion and annoyance; increases transfer from calm with saturation (calm + disgust conserved).",
+        "properties": {
+          "textPerChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Automatic disgust in display points per typed character (0..1 points; 0.05 points = 0.0005 share). Voice text is not also billed here." },
+          "voicePerChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Automatic disgust in display points per spoken character (0..1 points); voice text replaces typed-text billing." },
+          "stickerPerItem": { "type": "number", "minimum": 0, "maximum": 20, "description": "Automatic disgust in display points per sticker item (0..20 points)." },
+          "mediaPerItem": { "type": "number", "minimum": 0, "maximum": 20, "description": "Automatic disgust in display points per other media item — image/file/video (0..20 points)." }
         }
       },
       "initialSleepiness": {
@@ -114,7 +128,8 @@
             "emotionDelta": {
               "type": "object",
               "additionalProperties": false,
-              "description": "One-shot changes to non-calm emotions, each −1..1; calm implicit.",
+              "maxProperties": 3,
+              "description": "At most 3 non-calm emotions (same limit as psyche_feel), each −1..1; calm is the remainder, not a settable key.",
               "properties": {
                 "joy": { "type": "number", "minimum": -1, "maximum": 1 },
                 "sadness": { "type": "number", "minimum": -1, "maximum": 1 },

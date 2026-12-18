@@ -3,7 +3,7 @@
  *
  * Persona, memory and episodic data are handled by OpenClaw's SOUL.md / memory-core, not here.
  *
- * "Config-override" fields (sleepinessCfg / timezone / refreshMinutes /
+ * "Config-override" fields (sleepinessCfg / disgustCfg / timezone / refreshMinutes /
  * emotionCategories / randomEvents / randomEventsEnabled / voiceOutput / stickersOutput) default to
  * not persisted (unset); they are only written after an agent explicitly overrides them via
  * config_set scope=agent, and on read resolveAgentState(state, config) falls back to global values.
@@ -16,6 +16,7 @@ import {
   type EmotionCategory,
 } from './emotions.js';
 import { sanitizeSleepinessCfg, type SleepinessCfg } from './energy.js';
+import { sanitizeDisgustCfg, type DisgustCfg } from './disgust.js';
 import { sanitizeScheduleItems, isValidTimezone } from './schedule.js';
 import { sanitizeEvents } from './events.js';
 import type { ResolvedConfig } from './config.js';
@@ -68,6 +69,8 @@ export function sanitizeAgentState(raw: unknown): AgentState {
   // "Config-override" fields: keep and sanitize only when explicitly present; otherwise unset (fall back to global).
   const sleepinessCfg: SleepinessCfg | undefined =
     r.sleepinessCfg !== undefined ? sanitizeSleepinessCfg(r.sleepinessCfg) : undefined;
+  const disgustCfg: DisgustCfg | undefined =
+    r.disgustCfg !== undefined ? sanitizeDisgustCfg(r.disgustCfg) : undefined;
   const timezone = r.timezone !== undefined && isValidTimezone(r.timezone)
     ? String(r.timezone).trim()
     : undefined;
@@ -132,6 +135,7 @@ export function sanitizeAgentState(raw: unknown): AgentState {
 
   // Mount only when the field is explicitly present (unset fields are not persisted).
   if (sleepinessCfg !== undefined) out.sleepinessCfg = sleepinessCfg;
+  if (disgustCfg !== undefined) out.disgustCfg = disgustCfg;
   if (timezone !== undefined) out.timezone = timezone;
   if (refreshMinutes !== undefined) out.refreshMinutes = refreshMinutes;
   if (emotionCategories !== undefined) out.emotionCategories = emotionCategories;
@@ -146,6 +150,7 @@ export function sanitizeAgentState(raw: unknown): AgentState {
 /** Full agent-state shape after resolveAgentState: config-override fields are always present (already fallen back to global). */
 export interface ResolvedAgentState extends AgentState {
   sleepinessCfg: SleepinessCfg;
+  disgustCfg: DisgustCfg;
   timezone: string;
   refreshMinutes: number;
   emotionCategories: EmotionCategory[];
@@ -165,6 +170,7 @@ export function resolveAgentState(state: AgentState, config: ResolvedConfig): Re
   return {
     ...state,
     sleepinessCfg: state.sleepinessCfg ?? config.sleepinessCfg,
+    disgustCfg: state.disgustCfg ?? config.disgustCfg,
     timezone: state.timezone ?? config.timezone,
     refreshMinutes: state.refreshMinutes ?? config.refreshMinutes,
     emotionCategories: state.emotionCategories ?? config.emotions.categories,

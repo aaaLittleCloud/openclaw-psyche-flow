@@ -29,11 +29,33 @@ test('/psyche default: concise status, no help block', async () => {
   const res = await cmd.handler(CTX);
   assert.match(res.text, /PsycheFlow status:/);
   assert.match(res.text, /agent: main/);
-  assert.match(res.text, /whitelist:/);
+  assert.match(res.text, /whitelist: main/);
   assert.match(res.text, /mood:/);
   assert.match(res.text, /sleepiness:/);
   assert.match(res.text, /Details: \/psyche verbose/);
   assert.doesNotMatch(res.text, /mood reset  reset/);
+});
+
+test('/psyche status: activity is the current entry, schedule shows the next distinct one', async () => {
+  const realNow = Date.now;
+  Date.now = () => Date.UTC(2026, 11, 18, 10, 10); // Friday, inside Work
+  try {
+    const cfg = resolveConfig({
+      whitelist: ['main'], timezone: 'UTC',
+      scheduleItems: [
+        { id: 'work', title: 'Work', start: '09:00', end: '17:00', weekday: 5, sleepinessRate: 0.1 },
+        { id: 'dinner', title: 'Dinner', start: '18:30', end: '19:30', weekday: 5, sleepinessRate: -0.1 },
+      ],
+    });
+    const { store } = makeStore(cfg);
+    await store.set('main', defaultAgentState('main', cfg));
+    const res = await makeCmd(store, cfg).handler(CTX);
+    assert.match(res.text, /  sleepiness: 0\.00\/100\n  activity: "Work" 09:00-17:00/);
+    assert.match(res.text, /  schedule: 2 global \+ 0 agent · events: on \(3\) · next: "Dinner" 18:30-19:30/);
+    assert.doesNotMatch(res.text, /sleepiness: [\d.]+\/100 · activity/, 'sleepiness and activity no longer share a line');
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test('/psyche help: full command list including verbose', async () => {
@@ -82,6 +104,28 @@ test('/psyche verbose: detailed state with internal doubles, sources, effects, c
   assert.match(res.text, /half-lives:/);
   assert.match(res.text, /agent overrides: none/);
   assert.match(res.text, /Schedule:/);
+});
+
+test('/psyche verbose: schedule is indented and does not repeat the current entry', async () => {
+  const realNow = Date.now;
+  Date.now = () => Date.UTC(2026, 11, 18, 10, 10);
+  try {
+    const cfg = resolveConfig({
+      whitelist: ['main'], timezone: 'UTC',
+      scheduleItems: [
+        { id: 'work', title: 'Work', start: '09:00', end: '17:00', weekday: 5, sleepinessRate: 0.1 },
+        { id: 'dinner', title: 'Dinner', start: '18:30', end: '19:30', weekday: 5, sleepinessRate: -0.1 },
+      ],
+    });
+    const { store } = makeStore(cfg);
+    await store.set('main', defaultAgentState('main', cfg));
+    const res = await makeCmd(store, cfg).handler({ ...CTX, args: 'verbose' });
+    assert.match(res.text, /Activity:\n  now: "Work" 09:00-17:00/);
+    assert.match(res.text, /Schedule: 2 global \+ 0 agent\n  \[Today\]\n  - "Work" 09:00-17:00\n  - "Dinner" 18:30-19:30/);
+    assert.doesNotMatch(res.text, /In progress:/, 'current entry is shown once, under Activity');
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test('/psyche verbose: read-only — no event roll, no state write', async () => {

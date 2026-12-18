@@ -1,8 +1,9 @@
 /**
  * openclaw-psyche-flow — output tendency scores, one per medium.
  *
- * Voice follows an effort-saving rule: typing costs more than speaking, so a tired or strongly
- * aroused agent leans toward voice. Stickers follow a social rule: joy and surprise invite them,
+ * Voice follows an effort-saving rule: a tired or strongly aroused agent leans toward voice — an
+ * expression preference, not a fatigue-cost difference (voice and text share one per-character
+ * rate by default). Stickers follow a social rule: joy and surprise invite them,
  * anger/sadness/fear/disgust suppress them; sleepiness plays no part. Each score is a deterministic
  * 0..100 value from the emotion distribution (voice also from sleepiness). The two weight tables
  * are complementary per emotion: for every emotion w_voice + w_sticker ≤ 0.94, so voice + sticker

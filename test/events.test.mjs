@@ -332,9 +332,9 @@ test('rollDailyEvents: a hit applies one-shot emotionDelta and sleepinessDelta d
   };
   const start = baseState();
   const s = rollDailyEvents(start, cfg, NINE_AM, TZ);
-  // Same rule as psyche_feel: damped by tanh(1.4·d) and absorbed from calm, not raw added.
-  const expectedJoy = Math.tanh(1.4 * 0.4);
-  assert.ok(Math.abs(s.emotions.joy - expectedJoy) < 1e-9, 'joy share = tanh(1.4·0.4) damped delta (same as psyche_feel)');
+  // Same rule as psyche_feel: normalized tanh damping and absorbed from calm, not raw added.
+  const expectedJoy = Math.tanh(2.5 * 0.4) / Math.tanh(2.5);
+  assert.ok(Math.abs(s.emotions.joy - expectedJoy) < 1e-9, 'joy share = damped delta (same as psyche_feel)');
   assert.ok(Math.abs(Object.values(s.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-9, 'distribution stays normalized');
   assert.equal(s.eventLastHit.boost, NINE_AM);
   // sleepiness clamps at 0 from 0 + (-20): use a starting value to see the delta
@@ -367,7 +367,7 @@ test('rollDailyEvents: emotionDelta uses the SAME math as psyche_feel (damping, 
   assert.equal(start.emotions.sadness, 0.2, 'input state not mutated');
 });
 
-test('rollDailyEvents: a large single emotionDelta is damped, never applied raw', () => {
+test('rollDailyEvents: a full ±1 delta keeps full strength, calm never goes negative', () => {
   const cfg = {
     randomEventsEnabled: true,
     randomEvents: [{
@@ -377,8 +377,8 @@ test('rollDailyEvents: a large single emotionDelta is damped, never applied raw'
     }],
   };
   const s = rollDailyEvents(baseState(), cfg, NINE_AM, TZ);
-  assert.ok(Math.abs(s.emotions.joy - Math.tanh(1.4)) < 1e-9, 'raw +1 damped to tanh(1.4) ≈ 0.885, not a full 1.0 swing');
-  assert.ok(s.emotions.calm > 0, 'calm keeps the remainder, never driven negative by a single delta');
+  assert.ok(Math.abs(s.emotions.joy - 1) < 1e-9, 'a full +1 delta keeps full strength at the boundary');
+  assert.ok(s.emotions.calm >= 0, 'calm keeps the remainder, never driven negative by a single delta');
 });
 
 test('rollDailyEvents: cooldown — skips day 2, hits again day 3', () => {

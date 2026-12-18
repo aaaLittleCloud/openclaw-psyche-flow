@@ -9,7 +9,8 @@ import { resolveAgentState } from "./src/state.js";
 import { renderInjection } from "./src/injection.js";
 import { authorizeInjection, type AgentContextLike } from "./src/whitelist.js";
 import { advanceAgentState } from "./src/advance.js";
-import { drainForReply } from "./src/energy.js";
+import { drainForTurn, type TurnOutputCounts } from "./src/energy.js";
+import { drainDisgustForTurn } from "./src/disgust.js";
 import { createTools } from "./src/tools.js";
 import { createPsycheCommand } from "./src/commands.js";
 import type { AgentState } from "./src/types.js";
@@ -19,7 +20,7 @@ import { createLog } from "./src/log.js";
 const errText = (error: unknown): string =>
   error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 
-/** Best-effort extraction of plain text from an arbitrary message. */
+/** Best-effort extraction of plain text from an arbitrary message content tree. */
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) return content.map(textOf).join("");
@@ -32,20 +33,53 @@ function textOf(content: unknown): string {
 }
 
 /**
- * Pull all assistant text from agent_end's messages (used for sleepiness drain).
- * Every assistant message is concatenated (newline-joined), so a multi-turn run drains by the whole reply length.
+ * Count sticker-sending tool calls. Search / upload helpers are not sends and are not billed.
+ * Names cover the current host tool plus a future explicit send name.
  */
-function extractAssistantText(messages: unknown): string {
-  const parts: string[] = [];
+function countStickerCalls(content: unknown): number {
+  if (!Array.isArray(content)) return 0;
+  let count = 0;
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    const p = part as Record<string, unknown>;
+    if (p.type === "toolCall" && (p.name === "sticker" || p.name === "sticker-send")) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Pull per-medium output counts from agent_end's messages for fatigue billing.
+ * Voice is billed by its spoken text, not also as typed text; stickers and other media are per item.
+ * Other media come from the delivery metadata, excluding voice / sticker messages already counted.
+ */
+export function extractTurnOutputs(messages: unknown): TurnOutputCounts {
+  const out: TurnOutputCounts = { textLength: 0, voiceChars: 0, stickerCount: 0, mediaCount: 0 };
   const list = Array.isArray(messages) ? messages : [];
   for (const m of list) {
     if (!m || typeof m !== "object") continue;
     const o = m as Record<string, unknown>;
     if (o.role !== "assistant") continue;
-    const text = textOf(o.content);
-    if (text !== "") parts.push(text);
+
+    const delivery = (o.openclawDelivery && typeof o.openclawDelivery === "object" && !Array.isArray(o.openclawDelivery))
+      ? o.openclawDelivery as Record<string, unknown> : {};
+    const tts = (delivery.tts && typeof delivery.tts === "object" && !Array.isArray(delivery.tts))
+      ? delivery.tts as Record<string, unknown> : {};
+    const ttsText = typeof tts.text === "string" ? tts.text : "";
+    const spokenText = typeof o.spokenText === "string" ? o.spokenText : "";
+    const isVoice = delivery.audioAsVoice === true || ttsText !== "" || spokenText !== "";
+
+    if (isVoice) {
+      out.voiceChars += [...(ttsText || spokenText || textOf(o.content))].length;
+    } else {
+      out.textLength += [...textOf(o.content)].length;
+    }
+
+    const stickers = countStickerCalls(o.content);
+    out.stickerCount += stickers;
+    const media = Array.isArray(delivery.mediaUrls) ? delivery.mediaUrls.length : 0;
+    if (!isVoice && stickers === 0) out.mediaCount += media;
   }
-  return parts.join("\n");
+  return out;
 }
 
 /** Graceful-shutdown flush budget (ms): wider than the per-write timeout so flushAll can also await
@@ -137,7 +171,6 @@ export default definePluginEntry({
 
       // 3. before_prompt_build: inject the dynamic state block (fail-closed).
       api.on("before_prompt_build", async (_event, ctx) => {
-        log.debug("before_prompt_build: stage entered");
         await ensureTemplateReady();
         const agentCtx: AgentContextLike = {
           agentId: ctx.agentId,
@@ -175,10 +208,12 @@ export default definePluginEntry({
         return { appendContext: dynamic };
       });
 
-      // 4. agent_end: sleepiness drain by reply length (idempotent per runId). Instant emotion deltas
-      // are reported through psyche_feel; half-life decay is settled on read before each prompt.
+      // 4. agent_end: per-medium output fatigue and disgust accrual (idempotent per runId). Voice text
+      // is billed as voice, not also as typed text; stickers and other media are billed per item.
+      // The same counts also accrue disgust via a saturating transfer out of calm. Instant mood
+      // changes beyond that accrual are still reported through psyche_feel; half-life decay is
+      // settled on read before each prompt.
       api.on("agent_end", async (event, ctx) => {
-        log.debug("agent_end: stage entered");
         await ensureTemplateReady();
 
         // Idempotent dedup: a given runId's agent_end is handled only once (channel-backed paths may re-dispatch).
@@ -207,9 +242,10 @@ export default definePluginEntry({
           return;
         }
 
-        const assistantText = extractAssistantText(event.messages);
-        if (assistantText === "") {
-          log.debug("agent_end: no assistant text, skip drain");
+        const outputs = extractTurnOutputs(event.messages);
+        const hasOutput = outputs.textLength + outputs.voiceChars + outputs.stickerCount + outputs.mediaCount > 0;
+        if (!hasOutput) {
+          log.debug("agent_end: no assistant output, skip drain");
           return;
         }
         try {
@@ -218,12 +254,14 @@ export default definePluginEntry({
           await store.withAgentLock(key, async () => {
             const s = await store.get(key);
             const resolved = resolveAgentState(s, config);
-            // Drain by reply length here; schedule-rate drift is applied in before_prompt_build.
-            s.sleepiness = drainForReply(s, resolved.sleepinessCfg, [...assistantText].length);
+            // Billing by medium here; schedule-rate drift is applied in before_prompt_build.
+            s.sleepiness = drainForTurn(s, resolved.sleepinessCfg, outputs);
             s.sleepinessAt = Math.max(now, s.sleepinessAt ?? now);
+            s.emotions = drainDisgustForTurn(s, resolved.disgustCfg, outputs);
+            s.updatedAt = Math.max(now, s.updatedAt ?? now);
             await store.set(key, s);
           });
-          log.info(`agent_end: sleepiness drained for agent ${decision.agentId}`);
+          log.debug(`agent_end: output fatigue and disgust accrued for agent ${decision.agentId}`);
         } catch (error) {
           log.warn(`agent_end handling failed: ${errText(error)}`);
         }

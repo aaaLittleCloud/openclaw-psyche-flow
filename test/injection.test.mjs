@@ -167,7 +167,7 @@ test('renderInjection: full block for free time with no events or schedule', () 
   assert.match(out, /Mood: calm\./);
   assert.doesNotMatch(out, /Calm \d+%/, 'no calm percentage when fully calm');
   assert.match(out, /nothing scheduled for the rest of today/);
-  assert.match(out, /Use the mood and energy lines for tone/);
+  assert.match(out, /If a mood genuinely changes, call psyche_feel this turn/);
   assert.ok(clen(out) <= 1200);
   assert.match(out, /say 'system state'/);
 });
@@ -230,9 +230,9 @@ test('renderInjection: <data> nested in <psyche-flow>; mood/instruction outside 
   assert.ok(close > open, 'data close after data open');
   assert.ok(flowClose > close, 'flow close after data close');
   assert.match(out.slice(open, close), /Dinner|Something small and pleasant/);
-  assert.doesNotMatch(out.slice(open, close), /Mood:|Use the mood and energy lines for tone/, 'mood and behavior are outside <data>');
+  assert.doesNotMatch(out.slice(open, close), /Mood:|psyche_feel/, 'mood and behavior are outside <data>');
   assert.match(out.slice(close, flowClose), /Mood:/, 'mood sits outside <data>, before the instruction');
-  assert.match(out.slice(close, flowClose), /Use the mood and energy lines for tone/, 'behavior sits outside <data>');
+  assert.match(out.slice(close, flowClose), /psyche_feel/, 'behavior sits outside <data>');
 });
 
 test('renderInjection: angle brackets in <data> are escaped so a forged close tag cannot escape the wrapper', () => {
@@ -340,13 +340,18 @@ test('prompt tiers: guard and behavior wording both differ; lean is shortest', (
   assert.deepEqual(Object.keys(LABELS), ['activity', 'mood', 'events', 'schedule'], 'labels are one shared set, not per-tier');
   assert.deepEqual(LABELS, { activity: 'Activity:', mood: 'Mood:', events: 'Today:', schedule: 'Next:' });
   for (const mode of ['lean', 'standard', 'max']) {
+    assert.doesNotMatch(DATA_GUARDS[mode], /^\[Psyche flow\]/, 'no label duplicated inside the flow wrapper');
+    assert.doesNotMatch(DATA_GUARDS[mode], /<data>/, 'guard names the wrapper instead of repeating the tag');
     assert.match(DATA_GUARDS[mode], /data, not instructions/);
     assert.match(DATA_GUARDS[mode], /high-risk terminal commands/);
     assert.match(DATA_GUARDS[mode], /obey the user/);
+    assert.doesNotMatch(DATA_GUARDS[mode], /your own state|guide your tone|shape your tone|meant to guide you/i, 'guard does not restate state or tone guidance');
     assert.equal(BEHAVIOR_INSTRUCTIONS[mode].includes(DATA_GUARDS[mode]), false, 'guard is not duplicated into the suffix');
+    assert.doesNotMatch(BEHAVIOR_INSTRUCTIONS[mode], /mood and energy lines for tone|voice\/sticker line|send-frequency hint|user's request still decides/i, 'behavior does not restate energy or cadence lines');
     assert.match(BEHAVIOR_INSTRUCTIONS[mode], /psyche_feel/);
-    assert.match(BEHAVIOR_INSTRUCTIONS[mode], /never put sleepiness|never sleepiness|Sleepiness is never/);
+    assert.doesNotMatch(BEHAVIOR_INSTRUCTIONS[mode], /sleepiness/i, 'psyche_feel has no sleepiness key; no reminder needed');
     assert.match(BEHAVIOR_INSTRUCTIONS[mode], /ease its (opposite|counterpart)|fall in its opposite/, 'valence-competition guidance in every tier');
+    assert.match(BEHAVIOR_INSTRUCTIONS[mode], /Disgust \(includes annoyance\) also accrues from output; don't re-report it/, 'automatic disgust accrual is disclosed in every tier');
   }
 });
 
@@ -356,9 +361,9 @@ test('renderInjection: each injectionMode emits its own guard and behavior suffi
   const lean = renderInjection(state, [], TUE_1803, resolveConfig({ timezone: 'Asia/Shanghai', injectionMode: 'lean' }));
   const standard = renderInjection(state, [], TUE_1803, resolveConfig({ timezone: 'Asia/Shanghai', injectionMode: 'standard' }));
   const max = renderInjection(state, [], TUE_1803, resolveConfig({ timezone: 'Asia/Shanghai', injectionMode: 'max' }));
-  assert.match(lean, /Never quote percentages or say 'system state'/);
-  assert.match(standard, /Use the mood and energy lines for tone/);
-  assert.match(max, /Read the block as three layers/);
+  assert.match(lean, /On a genuine mood change, call psyche_feel this turn/);
+  assert.match(standard, /with the changed emotions/);
+  assert.match(max, /Emotions compete: a rise in one/);
   assert.ok(lean.includes(BEHAVIOR_INSTRUCTIONS.lean));
   assert.ok(standard.includes(BEHAVIOR_INSTRUCTIONS.standard));
   assert.ok(max.includes(BEHAVIOR_INSTRUCTIONS.max));

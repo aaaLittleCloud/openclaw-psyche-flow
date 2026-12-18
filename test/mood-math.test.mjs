@@ -20,24 +20,27 @@ test('round2: two decimals, invalid → 0', () => {
   assert.equal(round2(undefined), 0);
 });
 
-test('dampedDelta: g(d) = tanh(1.4·d), full precision (no intermediate rounding)', () => {
-  near(dampedDelta(0.1), Math.tanh(0.14));
-  near(dampedDelta(-0.1), -Math.tanh(0.14));
-  near(dampedDelta(0.05), Math.tanh(0.07));
-  near(dampedDelta(0.2), Math.tanh(0.28));
-  near(dampedDelta(0.5), Math.tanh(0.7));
-  near(dampedDelta(-0.5), -Math.tanh(0.7));
+const g = (d) => Math.tanh(2.5 * d) / Math.tanh(2.5);
+
+test('dampedDelta: g(d) = tanh(2.5·d) / tanh(2.5), full precision (no intermediate rounding)', () => {
+  near(dampedDelta(0.1), g(0.1));
+  near(dampedDelta(-0.1), -g(0.1));
+  near(dampedDelta(0.05), g(0.05));
+  near(dampedDelta(0.2), g(0.2));
+  near(dampedDelta(0.5), g(0.5));
+  near(dampedDelta(-0.5), -g(0.5));
   assert.equal(dampedDelta(0), 0);
-  near(dampedDelta(2), Math.tanh(1.4));
-  near(dampedDelta(-2), -Math.tanh(1.4));
+  near(dampedDelta(2), 1);
+  near(dampedDelta(-2), -1);
   assert.notEqual(dampedDelta(0.1), 0.14);
 });
 
-test('dampedDelta: smooth, odd, monotone, saturating below 1 (no 0.1 seam)', () => {
+test('dampedDelta: smooth, odd, monotone, full strength at ±1 (no 0.1 seam)', () => {
   for (const d of [0.01, 0.05, 0.1, 0.3, 0.7, 1]) {
     near(dampedDelta(-d), -dampedDelta(d));
-    assert.ok(dampedDelta(d) > 0 && dampedDelta(d) < 1);
+    assert.ok(dampedDelta(d) > 0 && dampedDelta(d) <= 1);
   }
+  assert.equal(dampedDelta(1), 1);
   assert.ok(dampedDelta(0.2) > dampedDelta(0.1));
   assert.ok(dampedDelta(0.1) > dampedDelta(0.05));
   assert.ok(Math.abs(dampedDelta(0.1000001) - dampedDelta(0.1)) < 1e-6);
@@ -45,10 +48,10 @@ test('dampedDelta: smooth, odd, monotone, saturating below 1 (no 0.1 seam)', () 
 
 test('applyMoodDeltas: zero emotion can be awakened (full double inside, 2 decimals shown)', () => {
   const r = applyMoodDeltas(calm1, { joy: 0.1 });
-  near(r.values.joy, Math.tanh(0.14));
+  near(r.values.joy, g(0.1));
   const v = displayShares(r.values);
-  assert.equal(v.joy, 0.14);
-  assert.equal(v.calm, 0.86);
+  assert.equal(v.joy, 0.25);
+  assert.equal(v.calm, 0.75);
   assert.equal(sum1(v), 1);
   assert.equal(r.applied, 1);
   assert.equal(r.ignored, 0);
@@ -58,8 +61,8 @@ test('applyMoodDeltas: simultaneous up and down (comfort: anger down, joy up)', 
   const start = { ...calm1, anger: 0.4, calm: 0.6 };
   const r = applyMoodDeltas(start, { anger: -0.1, joy: 0.1 });
   const v = displayShares(r.values);
-  assert.equal(v.anger, 0.26);
-  assert.equal(v.joy, 0.14);
+  assert.equal(v.anger, 0.15);
+  assert.equal(v.joy, 0.25);
   assert.equal(sum1(v), 1);
   near(r.values.calm, 0.6, 1e-9);
 });
@@ -69,7 +72,7 @@ test('applyMoodDeltas: cap 3, extra emotions ignored', () => {
   assert.equal(r.applied, 3);
   assert.equal(r.ignored, 1);
   const v = displayShares(r.values);
-  assert.equal(v.joy, 0.14);
+  assert.equal(v.joy, 0.25);
   assert.equal(v.disgust, 0);
   assert.equal(sum1(v), 1);
 });
@@ -77,8 +80,8 @@ test('applyMoodDeltas: cap 3, extra emotions ignored', () => {
 test('applyMoodDeltas: calm ignored as a direct target', () => {
   const r = applyMoodDeltas(calm1, { calm: 0.5, joy: 0.1 });
   const v = displayShares(r.values);
-  assert.equal(v.joy, 0.14);
-  assert.equal(v.calm, 0.86);
+  assert.equal(v.joy, 0.25);
+  assert.equal(v.calm, 0.75);
   assert.equal(r.applied, 1);
 });
 
