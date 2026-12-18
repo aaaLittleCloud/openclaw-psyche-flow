@@ -1,10 +1,12 @@
 /**
  * openclaw-psyche-flow — injection block assembly.
  *
- * Output order: guard → context (time + activity) → mood → events → schedule → instruction.
- * Over budget, shrink in this order: schedule → events → mood → context → instruction. The guard is
- * never truncated: if it cannot fit, an empty block is returned and the caller logs an error.
- * Separators are counted exactly; length is measured by codepoints. Pure, no mutation.
+ * Output order: guard → <psyche-data> open → context (time + activity) → mood → events → schedule →
+ * </psyche-data> close → instruction. The wrapper is a structural boundary: data text is escaped so a
+ * forged closing tag cannot break out of the data region, and the behavior instruction sits outside it.
+ * Over budget, shrink in this order: schedule → events → mood → context → instruction. The guard and
+ * the wrapper tags are never truncated: if the guard cannot fit, an empty block is returned and the
+ * caller logs an error. Separators are counted exactly; length is measured by codepoints. Pure, no mutation.
  */
 import { clamp } from './utils.js';
 import {
@@ -23,6 +25,20 @@ import type { AgentState } from './types.js';
 import { INJECTION_LIMITS, type ResolvedConfig } from './config.js';
 
 const clen = (s: string): number => [...s].length;
+
+/** Structural wrapper around the data region. The instruction is appended after the close tag. */
+export const DATA_OPEN_TAG = '<psyche-data>';
+export const DATA_CLOSE_TAG = '</psyche-data>';
+
+/**
+ * Neutralize angle brackets in dynamic data before it enters the wrapper. Without this, a schedule
+ * note or event text containing `</psyche-data>` could forge a close tag and break out of the data
+ * region. `&` first so the escapes themselves are not re-escaped. Applied only in injection, so the
+ * stored value stays verbatim (views and tools still show the original text).
+ */
+function escapeDataText(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 
 /** Round down to a minutes bucket (invalid minutes → 5). */
 export function roundTime(now: unknown, minutes: unknown): number {
@@ -60,22 +76,34 @@ interface InjectionParts {
 /**
  * Assemble the injection within `maxChars` (internal clamp 200..6000; live callers pass a tier limit).
  * The guard is the safety boundary and is never truncated: if it cannot fit, fail closed with an empty
- * block (the caller logs an error). Otherwise shrink the lowest-priority non-empty block by the exact
- * overflow until it fits. No pre-allocation, no final hard cut.
+ * block (the caller logs an error). The four data blocks are HTML-escaped and wrapped in a fixed
+ * <psyche-data> pair; neither wrapper tag is ever cut. The behavior instruction sits outside the close
+ * tag and shrinks last. Otherwise the lowest-priority non-empty data block is cut by the exact overflow
+ * until it fits. No pre-allocation, no final hard cut.
  */
 export function buildInjection(p: InjectionParts): string {
   const maxChars = Number.isFinite(p.maxChars) ? clamp(Math.floor(p.maxChars), 200, 6000) : 1200;
   // Fail closed: never cut the guard. If even it cannot fit, inject nothing.
   if (clen(p.guardText) > maxChars) return '';
-  // index: 0 guard · 1 context · 2 mood · 3 events · 4 schedule · 5 instruction
-  const blocks = [p.guardText, p.contextText, p.moodText, p.eventsText, p.scheduleText, p.instructionText];
+  // index: 0 guard · 1 open tag · 2 context · 3 mood · 4 events · 5 schedule · 6 close tag · 7 instruction
+  const blocks = [
+    p.guardText,
+    DATA_OPEN_TAG,
+    escapeDataText(p.contextText),
+    escapeDataText(p.moodText),
+    escapeDataText(p.eventsText),
+    escapeDataText(p.scheduleText),
+    DATA_CLOSE_TAG,
+    p.instructionText,
+  ];
   const live = (): string[] => blocks.filter((b) => b !== '');
   const size = (): number => {
     const list = live();
     return list.reduce((n, b) => n + clen(b), 0) + Math.max(0, list.length - 1) * 2;
   };
-  // Shrink data and guidance first; the guard is excluded — it either fits whole or the block is empty.
-  const shrinkOrder = [4, 3, 2, 1, 5];
+  // Shrink data first (schedule → events → mood → context), then the instruction. The guard and both
+  // wrapper tags are structural and excluded — they either fit whole or the whole block is empty.
+  const shrinkOrder = [5, 4, 3, 2, 7];
   let total = size();
   while (total > maxChars) {
     const i = shrinkOrder.find((idx) => blocks[idx] !== '');
@@ -118,9 +146,8 @@ export function renderInjection(
     sleepiness = advanceSleepiness(state.sleepiness, slot.sleepinessRate ?? 0, dtHours);
   }
 
-  const label = LABELS[config.injectionMode];
   const t = timeInZone(roundTime(to, resolved.refreshMinutes), zone);
-  const contextText = `It is ${t.weekdayName} ${t.hhmm} (${zone}). ${label.activity} ${
+  const contextText = `It is ${t.weekdayName} ${t.hhmm} (${zone}). ${LABELS.activity} ${
     caNow.kind === 'item' ? formatItem(caNow.item) : 'free time now.'
   }`;
 
@@ -131,16 +158,16 @@ export function renderInjection(
   // so long decay tails never show as noise; calm percentages are never shown.
   const top = topEmotions(grown, 3, catNames, ['calm']).filter((e) => e.percent >= 5);
   const moodText = top.length > 0
-    ? `${label.mood} ${top.map((e) => `${e.name} ${e.percent}%`).join(' · ')}.`
-    : `${label.mood} calm.`;
+    ? `${LABELS.mood} ${top.map((e) => `${e.name} ${e.percent}%`).join(' · ')}.`
+    : `${LABELS.mood} calm.`;
 
   const effects = activeEvents(state, to);
-  const eventsText = effects.length > 0 ? `${label.events} ${effects.map((e) => e.text).join('; ')}` : '';
+  const eventsText = effects.length > 0 ? `${LABELS.events} ${effects.map((e) => e.text).join('; ')}` : '';
 
   const upToday = upcoming(items, to, zone, 5).filter((u) => u.label === 'Today');
   const scheduleText = upToday.length > 0
-    ? `${label.schedule} ${upToday.map((u) => formatItem(u.item)).join('; ')}`
-    : `${label.schedule} nothing scheduled for the rest of today.`;
+    ? `${LABELS.schedule} ${upToday.map((u) => formatItem(u.item)).join('; ')}`
+    : `${LABELS.schedule} nothing scheduled for the rest of today.`;
 
   // Voice and stickers use complementary scores (effort-saving vs social) from the settled state.
   // An active slot's voiceGain/stickerGain (0..2, default 1) scales each score. When both media are

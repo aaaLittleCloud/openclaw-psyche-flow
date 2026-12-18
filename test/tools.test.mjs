@@ -350,7 +350,9 @@ test('psyche_config_query reports the current state model', async () => {
   assert.doesNotMatch(text, /debounce|minTurns|inference timeout|reported rate/);
   assert.match(text, /psyche_feel/);
   assert.match(text, /schedule/i);
-  assert.match(text, /injection mode lean \(1200 chars/);
+  assert.match(text, /Injection mode: lean \(1200 chars/);
+  assert.match(text, /refresh interval: 5 min/);
+  assert.match(text, /Emotion half-lives: joy 1\.5h.*sadness 8h.*calm none/);
   assert.match(text, /Voice output: off/);
   assert.match(text, /Sticker output: off/);
 });
@@ -812,4 +814,59 @@ test('stateReset resets updatedAt only for emotions/all, not sleepiness/schedule
   assert.equal(res.details.ok, true);
   const after = mem.get('agent:main').updatedAt;
   assert.ok(after >= before && after <= Date.now() + 1000, `stateReset scope=emotions should reset updatedAt to now, got ${after}`);
+});
+
+test('configSet rejects invalid numeric/timezone values instead of silently clamping', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store } = makeStore(cfg);
+  await store.set('main', defaultAgentState('main', cfg));
+  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {}, setSchedule: () => {} }, CTX);
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+  const cases = [
+    { patch: { refreshMinutes: -5 }, field: 'refreshMinutes' },
+    { patch: { refreshMinutes: 999 }, field: 'refreshMinutes' },
+    { patch: { timezone: 'Mars/Test' }, field: 'timezone' },
+    { patch: { sleepiness: 140 }, field: 'sleepiness' },
+    { patch: { initialSleepiness: 'x' }, field: 'initialSleepiness' },
+  ];
+  for (const item of cases) {
+    const res = await configSet.execute('c1', { scope: 'agent', patch: item.patch });
+    assert.equal(res.details.ok, false, item.field + ': should be rejected');
+    assert.ok(res.content[0].text.includes('Invalid ' + item.field));
+  }
+  const ok = await configSet.execute('c1', { scope: 'agent', patch: { refreshMinutes: 15 } });
+  assert.equal(ok.details.ok, true, 'a valid value still applies');
+});
+
+test('scheduleSet add reports the new id; scheduleQuery shows ids for editing', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'], timezone: 'Asia/Shanghai' });
+  const { store } = makeStore(cfg);
+  await store.set('main', defaultAgentState('main', cfg));
+  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {}, setSchedule: () => {} }, CTX);
+  const scheduleSet = tools.find((t) => t.name === 'psyche_schedule_set');
+  const scheduleQuery = tools.find((t) => t.name === 'psyche_schedule_query');
+  const add = await scheduleSet.execute('c1', {
+    action: 'add', entries: [{ title: 'Gym', weekday: 2, start: '07:00', end: '08:00', sleepinessRate: -0.5 }],
+  });
+  assert.equal(add.details.ok, true);
+  const idMatch = /ids: ([0-9a-f-]{36})/.exec(add.content[0].text);
+  assert.ok(idMatch, 'add should report the generated id');
+  const id = idMatch[1];
+
+  const query = await scheduleQuery.execute('c2', { range: 'all' });
+  assert.ok(query.content[0].text.includes('(id ' + id + ')'), 'query should show the id');
+
+  const upd = await scheduleSet.execute('c3', { action: 'update', entries: [{ id, title: 'Gym2' }] });
+  assert.equal(upd.details.ok, true, 'update with only id + one field should work');
+  const rm = await scheduleSet.execute('c4', { action: 'remove', entries: [{ id }] });
+  assert.equal(rm.details.ok, true, 'remove with only id should work');
+});
+
+test('psyche_feel deltas schema caps at 3 properties', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store } = makeStore(cfg);
+  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {}, setSchedule: () => {} }, CTX);
+  const feel = tools.find((t) => t.name === 'psyche_feel');
+  assert.equal(feel.parameters.properties.deltas.maxProperties, 3);
+  assert.equal(feel.parameters.properties.deltas.additionalProperties, false);
 });

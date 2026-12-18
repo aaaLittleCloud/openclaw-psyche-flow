@@ -328,3 +328,33 @@ test('validateEntry: voiceGain/stickerGain optional in 0..2, rounded to 2 decima
     assert.equal(nan.ok, false);
   }
 });
+
+test('applySchedule: returns ids of added/updated/removed entries', () => {
+  const added = applySchedule([], 'add', [
+    { title: 'A', weekday: 2, start: '09:00', end: '10:00', sleepinessRate: RATE },
+    { title: 'B', weekday: 3, start: '09:00', end: '10:00', sleepinessRate: RATE },
+  ]);
+  assert.equal(added.ids.length, 2);
+  for (const id of added.ids) {
+    assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  }
+  assert.deepEqual(added.ids, added.items.map((i) => i.id));
+
+  const firstId = added.ids[0];
+  const updated = applySchedule(added.items, 'update', [{ id: firstId, title: 'A2' }]);
+  assert.deepEqual(updated.ids, [firstId]);
+  const removed = applySchedule(added.items, 'remove', [{ id: firstId }]);
+  assert.deepEqual(removed.ids, [firstId]);
+  const missing = applySchedule([], 'remove', [{ id: 'nope' }]);
+  assert.deepEqual(missing.ids, []);
+});
+
+test('formatItem/formatScheduleText: showId appends id only when asked', () => {
+  const item = { id: 'abc-123', title: 'Dinner', weekday: 2, start: '18:30', end: '19:00', sleepinessRate: 0, note: '' };
+  assert.equal(formatItem(item), '"Dinner" 18:30-19:00');
+  assert.equal(formatItem(item, true), '"Dinner" 18:30-19:00 (id abc-123)');
+  const out = formatScheduleText([item], 'all', TUE_1803, TZ, true);
+  assert.match(out, /\(id abc-123\)/);
+  const noId = formatScheduleText([item], 'all', TUE_1803, TZ);
+  assert.doesNotMatch(noId, /id abc-123/);
+});

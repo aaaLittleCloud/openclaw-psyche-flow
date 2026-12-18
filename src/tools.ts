@@ -11,7 +11,7 @@
  */
 import crypto from 'node:crypto';
 import { clamp, laterTimestamp } from './utils.js';
-import { applySchedule, formatScheduleText, validateEntry } from './schedule.js';
+import { applySchedule, formatScheduleText, validateEntry, isValidTimezone } from './schedule.js';
 import {
   sanitizeEvents, validateEventGroups, parseCron, RESERVED_EVENT_IDS, sanitizeEmotionDelta, type RandomEvent,
 } from './events.js';
@@ -255,7 +255,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
               voiceGain: { type: 'number', minimum: 0, maximum: 2, description: 'Voice quota multiplier while active (0..2, default 1)' },
               stickerGain: { type: 'number', minimum: 0, maximum: 2, description: 'Sticker quota multiplier while active (0..2, default 1)' },
             },
-            required: ['title', 'start', 'end', 'sleepinessRate'],
+            description: 'add requires title, start, end, sleepinessRate and one of weekday/date; update/remove need only id. All fields are validated at execution time.',
           },
         },
       },
@@ -287,7 +287,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           const lockedNote = getLockedTemplateFields?.().has('scheduleItems')
             ? "; ⚠ scheduleItems is explicitly set in openclaw.json and this change will be overridden on the next restart (edit openclaw.json instead)"
             : '';
-          return ok(`Wrote the global schedule (shared by all agents, executed only because the user explicitly requested it): ${result.changed} changed${result.errors.length > 0 ? `; ${result.errors.join('; ')}` : ''}${lockedNote}`);
+          const idNote = result.ids.length > 0 ? `; ids: ${result.ids.join(', ')}` : '';
+          return ok(`Wrote the global schedule (shared by all agents, executed only because the user explicitly requested it): ${result.changed} changed${idNote}${result.errors.length > 0 ? `; ${result.errors.join('; ')}` : ''}${lockedNote}`);
         }
 
         // scope=agent: atomic read-modify-write (same per-agent lock as the hooks).
@@ -301,7 +302,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           s.scheduleItems = result.items;
           // Schedule edits leave emotions untouched, so updatedAt stays (see module note).
           const problems2 = result.errors.length > 0 ? `; ${result.errors.join('; ')}` : '';
-          return ok(`Wrote this agent's schedule: ${result.changed} changed${problems2}`);
+          const idNote = result.ids.length > 0 ? `; ids: ${result.ids.join(', ')}` : '';
+          return ok(`Wrote this agent's schedule: ${result.changed} changed${idNote}${problems2}`);
         });
       } catch (error) {
         return fail(`Operation failed: ${(error as Error)?.message ?? String(error)}`);
@@ -339,7 +341,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           items = scope === 'agent' ? own : [...cfg.scheduleItems, ...own];
           tz = resolveAgentState(agent.state, cfg).timezone;
         }
-        let summary = formatScheduleText(items, range, Date.now(), tz);
+        // Query shows ids so the model can update/remove a specific entry; injection and /psyche do not.
+        let summary = formatScheduleText(items, range, Date.now(), tz, true);
         if (summary.trim() === '') summary = 'No schedule entries at the moment.';
         return ok(summary);
       } catch (error) {
@@ -385,7 +388,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
               },
               sleepinessDelta: { type: 'number', minimum: -100, maximum: 100, description: 'One-shot change on hit; negative = more awake.' },
             },
-            required: ['name', 'text', 'cron'],
+            description: 'add requires name, text, cron; update/remove need only id. All fields are validated at execution time.',
           },
         },
       },
@@ -557,6 +560,22 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           return fail(ignored.length > 0 ? `No modifiable fields (unknown keys: ${ignored.join(', ')})` : 'patch must not be empty');
         }
 
+        // Validate supplied values explicitly instead of silently clamping/falling back in resolveConfig.
+        // Reject with the offending value and the accepted range so the model can correct the call.
+        const rangeFields: Record<string, [number, number]> = {
+          refreshMinutes: [1, 60], sleepiness: [0, 100], initialSleepiness: [0, 100],
+        };
+        for (const [key, [lo, hi]] of Object.entries(rangeFields)) {
+          if (!(key in filtered)) continue;
+          const n = Number(filtered[key]);
+          if (!Number.isFinite(n) || n < lo || n > hi) {
+            return fail(`Invalid ${key}: ${JSON.stringify(filtered[key])}; expected a number in ${lo}..${hi}`);
+          }
+        }
+        if ('timezone' in filtered && !isValidTimezone(filtered.timezone)) {
+          return fail(`Invalid timezone: ${JSON.stringify(filtered.timezone)}; expected an IANA name such as Asia/Shanghai or UTC`);
+        }
+
         const resolvedPatch: Record<string, unknown> = { ...filtered };
 
         // scope=template: write the global template (defaults for new agents).
@@ -622,9 +641,11 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           }
           if ('sleepinessCfg' in filtered) { st.sleepinessCfg = next.sleepinessCfg; changed.push('sleepinessCfg'); }
           // sleepiness is the current value (scope=agent); initialSleepiness is a template-only field.
+          // Range already checked above, so no re-clamp here.
           if ('sleepiness' in filtered) {
-            const v = Number(filtered.sleepiness);
-            if (Number.isFinite(v)) { st.sleepiness = clamp(v, 0, 100); st.sleepinessAt = Date.now(); changed.push('sleepiness'); }
+            st.sleepiness = Number(filtered.sleepiness);
+            st.sleepinessAt = Date.now();
+            changed.push('sleepiness');
           }
           const templateOnlyNote = 'initialSleepiness' in filtered ? 'initialSleepiness only applies to scope=template; ignored' : '';
           if ('voiceOutput' in filtered) { st.voiceOutput = next.voiceOutput; changed.push('voiceOutput'); }
@@ -641,7 +662,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_query */
   const configQuery: AnyTool = {
     name: 'psyche_config_query',
-    description: "Inspect current settings: mood state, sleepiness sources, schedule rates, random events, voice/sticker output and whitelist status.",
+    description: "Inspect current settings: timezone, refresh interval, injection mode, per-emotion half-lives, mood model, sleepiness sources, random events, voice/sticker output and whitelist status.",
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_toolCallId, _params) {
       try {
@@ -649,9 +670,14 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         const agent = await agentFor();
         if (!agent) return fail(NOT_WHITELISTED);
         const st = resolveAgentState(agent.state, cfg);
+        const halfLives = st.emotionCategories
+          .map((c) => `${c.id} ${c.halfLifeHours === null ? 'none' : `${c.halfLifeHours}h`}`)
+          .join(', ');
         const lines = [
-          `Timezone: ${st.timezone}; injection mode ${cfg.injectionMode} (${INJECTION_LIMITS[cfg.injectionMode]} chars, set in openclaw.json); time-label rounding ${st.refreshMinutes} min`,
-          `Emotion state: instant changes are reported by you via psyche_feel; the schedule never sets emotions — between changes each decays by its own half-life`,
+          `Timezone: ${st.timezone}; refresh interval: ${st.refreshMinutes} min (rounds the injected time label only, not the update cadence)`,
+          `Injection mode: ${cfg.injectionMode} (${INJECTION_LIMITS[cfg.injectionMode]} chars; set in openclaw.json, agents cannot change it)`,
+          `Emotion half-lives: ${halfLives}`,
+          `Emotion state: instant changes are reported by you via psyche_feel (≤3 emotions/call); the schedule never sets emotions — between changes each decays by its own half-life`,
           `Sleepiness: +${st.sleepinessCfg.drainPerReplyChar} per reply character; each slot's sleepinessRate drives it toward 100 (+)/0 (−) while active; psyche_feel never sets it`,
           `Random events: ${st.randomEventsEnabled ? 'on' : 'off'}, ${st.randomEvents.length} total`,
           `Voice output: ${st.voiceOutput ? 'on' : 'off'}`,
@@ -747,7 +773,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         deltas: {
           type: 'object',
           additionalProperties: false,
-          description: 'Changed non-calm emotions only, each −1..1 (+ = stronger); ≤3 keys.',
+          maxProperties: 3,
+          description: 'Changed non-calm emotions only, each −1..1 (+ = stronger); at most 3 keys.',
           properties: {
             joy: { type: 'number', minimum: -1, maximum: 1 },
             sadness: { type: 'number', minimum: -1, maximum: 1 },

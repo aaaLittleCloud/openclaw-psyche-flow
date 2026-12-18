@@ -253,13 +253,15 @@ export interface ApplyScheduleResult {
   items: ScheduleItem[];
   changed: number;
   errors: string[];
+  /** Ids touched by this call: new ids on add, matched ids on update/remove. Use to report back to the model. */
+  ids: string[];
 }
 
 /**
  * Apply schedule changes in bulk: action ∈ add|update|remove.
  * add generates an id; update/remove match by id; entries are processed one by one and errors
  * are collected into `errors` without aborting.
- * Returns {items, changed, errors} (a new array; the input is not mutated).
+ * Returns {items, changed, errors, ids} (a new array; the input is not mutated).
  */
 export function applySchedule(items: unknown, action: unknown, entries: unknown): ApplyScheduleResult {
   const list: ScheduleItem[] = Array.isArray(items)
@@ -269,9 +271,10 @@ export function applySchedule(items: unknown, action: unknown, entries: unknown)
   const inputs = Array.isArray(entries) ? entries : [entries];
   let changed = 0;
   const errors: string[] = [];
+  const ids: string[] = [];
   const act = String(action ?? '');
   if (!SCHED_ACTIONS.includes(act as ScheduleAction)) {
-    return { items: out, changed: 0, errors: [`Unknown action: ${act}`] };
+    return { items: out, changed: 0, errors: [`Unknown action: ${act}`], ids };
   }
   for (const e of inputs) {
     if (act === 'add') {
@@ -284,7 +287,9 @@ export function applySchedule(items: unknown, action: unknown, entries: unknown)
         errors.push('Schedule already at the 200-entry limit');
         continue;
       }
-      out.push({ ...v.entry, id: crypto.randomUUID() });
+      const id = crypto.randomUUID();
+      out.push({ ...v.entry, id });
+      ids.push(id);
       changed += 1;
     } else if (act === 'update') {
       const v = validateEntry(e, true);
@@ -304,6 +309,7 @@ export function applySchedule(items: unknown, action: unknown, entries: unknown)
         continue;
       }
       out[idx] = full.entry;
+      ids.push(out[idx].id);
       changed += 1;
     } else {
       // remove
@@ -317,11 +323,12 @@ export function applySchedule(items: unknown, action: unknown, entries: unknown)
         errors.push(`No entry found with id "${v.entry.id}"`);
         continue;
       }
+      ids.push(out[idx].id);
       out.splice(idx, 1);
       changed += 1;
     }
   }
-  return { items: out, changed, errors };
+  return { items: out, changed, errors, ids };
 }
 
 const SCHED_ACTIONS: readonly ScheduleAction[] = ['add', 'update', 'remove'];
@@ -494,20 +501,23 @@ export function upcoming(items: unknown, now: unknown, timezone: unknown, count 
 
 /**
  * Text for a single schedule entry, e.g. a cross-midnight sleep or a same-day dinner; a non-empty note is
- * appended after a colon.
+ * appended after a colon. `showId` appends ` (id …)` — used by the query tool so entries are editable;
+ * injection and user commands keep it off to avoid leaking ids into the model prompt.
  */
-export function formatItem(item: unknown): string {
+export function formatItem(item: unknown, showId = false): string {
   const it = (item && typeof item === 'object') ? item as ScheduleItem : ({} as ScheduleItem);
   let s = `"${String(it.title ?? '')}" ${String(it.start ?? '')}-${String(it.end ?? '')}`;
   if (it.note) s += `: ${it.note}`;
+  if (showId && typeof it.id === 'string' && it.id !== '') s += ` (id ${it.id})`;
   return s;
 }
 
 /**
  * Group schedule entries by day and render text (for tools/GUI display).
  * range: today|tomorrow|week|all; today highlights the in-progress entry; empty returns a "no schedule" message.
+ * `showId` is forwarded to formatItem (query tool only).
  */
-export function formatScheduleText(items: unknown, range: unknown, now: unknown, timezone: unknown): string {
+export function formatScheduleText(items: unknown, range: unknown, now: unknown, timezone: unknown, showId = false): string {
   const t = timeInZone(now, timezone);
   const list = sanitizeScheduleItems(items);
   const rng = ['today', 'tomorrow', 'week', 'all'].includes(String(range)) ? String(range) : 'week';
@@ -523,11 +533,11 @@ export function formatScheduleText(items: unknown, range: unknown, now: unknown,
         (occ) => occ.item === current.item && occ.startMs <= nowCal && nowCal < occ.endMs,
       );
       if (idx >= 0) {
-        lines.push(`- In progress: ${formatItem(occs[idx].item)}`);
+        lines.push(`- In progress: ${formatItem(occs[idx].item, showId)}`);
         occs = occs.filter((_, i) => i !== idx);
       }
     }
-    for (const occ of occs) lines.push(`- ${formatItem(occ.item)}`);
+    for (const occ of occs) lines.push(`- ${formatItem(occ.item, showId)}`);
     sections.push([`[${labelForOffset(offset, t)}]`, ...lines].join('\n'));
   };
 
@@ -545,10 +555,10 @@ export function formatScheduleText(items: unknown, range: unknown, now: unknown,
     dated.sort((a, b) => a.offset - b.offset);
     weekly.sort((a, b) => a.weekday - b.weekday);
     for (const d of dated) {
-      sections.push(`[${labelForOffset(d.offset, t)}]\n- ${formatItem(d.item)}`);
+      sections.push(`[${labelForOffset(d.offset, t)}]\n- ${formatItem(d.item, showId)}`);
     }
     for (const w of weekly) {
-      sections.push(`[${WEEKDAY_NAMES[w.weekday - 1]} (weekly)]\n- ${formatItem(w.item)}`);
+      sections.push(`[${WEEKDAY_NAMES[w.weekday - 1]} (weekly)]\n- ${formatItem(w.item, showId)}`);
     }
   } else {
     const offsets = rng === 'today' ? [0] : rng === 'tomorrow' ? [1] : [0, 1, 2, 3, 4, 5, 6];
