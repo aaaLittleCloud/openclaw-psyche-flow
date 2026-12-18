@@ -70,6 +70,8 @@ test('/psyche verbose: detailed state with internal doubles, sources, effects, c
     assert.match(res.text, new RegExp(`\\b${id}\\b`), `shows ${id}`);
   }
   assert.match(res.text, /internal \d+\.\d{6}/);
+  assert.match(res.text, /display\s+\d{1,3}%/);
+  assert.doesNotMatch(res.text, /display\s+\d+\.\d+%/, 'display percent is an integer');
   assert.match(res.text, /internal sum: \d+\.\d{6}/);
   assert.match(res.text, /Sleepiness:/);
   assert.match(res.text, /reply drain:/);
@@ -96,7 +98,7 @@ test('/psyche verbose: read-only — no event roll, no state write', async () =>
   assert.equal(after, before, 'verbose view does not mutate persisted state');
 });
 
-test('/psyche mood: shows all 8 emotions with two decimals + sleepiness', async () => {
+test('/psyche mood: shows all 8 emotions as integer percents + sleepiness', async () => {
   const cfg = resolveConfig({ whitelist: ['main'] });
   const { store } = makeStore(cfg);
   const s = defaultAgentState('main', cfg);
@@ -109,7 +111,8 @@ test('/psyche mood: shows all 8 emotions with two decimals + sleepiness', async 
   for (const id of ['joy', 'sadness', 'anger', 'calm', 'fear', 'disgust', 'surprise', 'contempt']) {
     assert.match(res.text, new RegExp(`\\b${id}\\b`), `shows ${id}`);
   }
-  assert.match(res.text, /\d+\.\d{2}%/);
+  assert.match(res.text, /\b\d{1,3}%/);
+  assert.doesNotMatch(res.text, /\d+\.\d+%/, 'emotion percents are integers, no redundant .00');
   assert.match(res.text, /Sleepiness: [\d.]+ \/ 100/);
 });
 

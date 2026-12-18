@@ -834,8 +834,69 @@ test('configSet rejects invalid numeric/timezone values instead of silently clam
     assert.equal(res.details.ok, false, item.field + ': should be rejected');
     assert.ok(res.content[0].text.includes('Invalid ' + item.field));
   }
-  const ok = await configSet.execute('c1', { scope: 'agent', patch: { refreshMinutes: 15 } });
-  assert.equal(ok.details.ok, true, 'a valid value still applies');
+  const nested = [
+    { patch: { sleepinessCfg: { drainPerReplyChar: -5 } }, field: 'sleepinessCfg.drainPerReplyChar' },
+    { patch: { sleepinessCfg: { drainPerReplyChar: 999 } }, field: 'sleepinessCfg.drainPerReplyChar' },
+    { patch: { emotions: { categories: [{ id: 'joy', halfLifeHours: -100 }] } }, field: 'halfLifeHours' },
+    { patch: { emotions: { categories: [{ id: 'joy', halfLifeHours: 99999 }] } }, field: 'halfLifeHours' },
+    { patch: { emotions: { categories: [{ id: 'calm', halfLifeHours: 5 }] } }, field: 'halfLifeHours' },
+    { patch: { randomEventsEnabled: 'yes' }, field: 'randomEventsEnabled' },
+    { patch: { voiceOutput: 'true' }, field: 'voiceOutput' },
+    { patch: { stickersOutput: 1 }, field: 'stickersOutput' },
+    { patch: { sleepiness: null }, field: 'sleepiness' },
+    { patch: { sleepiness: true }, field: 'sleepiness' },
+    { patch: { sleepiness: [] }, field: 'sleepiness' },
+    { patch: { refreshMinutes: '5' }, field: 'refreshMinutes' },
+    { patch: { refreshMinutes: true }, field: 'refreshMinutes' },
+    { patch: { randomEvents: 'not-an-array' }, field: 'randomEvents' },
+    { patch: { emotions: { categories: [{ id: 'love', halfLifeHours: 5 }] } }, field: 'emotions.categories[].id' },
+    { patch: { emotions: { categories: [{ id: 'joy', halfLifeHours: 2 }, { id: 'joy', halfLifeHours: 3 }] } }, field: 'emotions.categories[].id' },
+    { patch: { emotions: { categories: [42] } }, field: 'emotions.categories[]' },
+  ];
+  for (const item of nested) {
+    const res = await configSet.execute('c1', { scope: 'agent', patch: item.patch });
+    assert.equal(res.details.ok, false, item.field + ': should be rejected, got ' + res.content[0].text);
+    assert.ok(res.content[0].text.includes('Invalid '), item.field + ': should name the invalid field');
+  }
+  const ok = await configSet.execute('c1', { scope: 'agent', patch: {
+    refreshMinutes: 15, sleepiness: 42, sleepinessCfg: { drainPerReplyChar: 0.02 },
+    emotions: { categories: [{ id: 'joy', halfLifeHours: 2.5 }] },
+    voiceOutput: true, stickersOutput: false, randomEventsEnabled: false,
+  } });
+  assert.equal(ok.details.ok, true, 'valid values across all fields still apply');
+});
+
+test('configSet randomEvents validates each entry strictly instead of silently repairing (T-②③)', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store, mem } = makeStore(cfg);
+  await store.set('main', defaultAgentState('main', cfg));
+  const tools = createTools({ store, getConfig: () => cfg, setConfig: () => {}, setSchedule: () => {} }, CTX);
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+  const initialCount = resolveAgentState(mem.get('agent:main'), cfg).randomEvents.length;
+  const bad = [
+    { events: [{ name: 'X', text: 'x', cron: 'not a cron' }], frag: 'Invalid cron syntax' },
+    { events: [{ name: 'X', cron: '0 9 * * *' }], frag: 'Missing event text' },
+    { events: [{ name: 'X', text: 'x', cron: '0 9 * * *', emotionDelta: { love: 0.5 } }], frag: 'Unknown emotionDelta key' },
+    { events: [{ id: 'same', name: 'X', text: 'x', cron: '0 9 * * *' }, { id: 'same', name: 'Y', text: 'y', cron: '0 10 * * *' }], frag: 'duplicate id' },
+  ];
+  for (const item of bad) {
+    const res = await configSet.execute('c1', { scope: 'agent', patch: { randomEvents: item.events } });
+    assert.equal(res.details.ok, false, 'malformed event array must be rejected: ' + JSON.stringify(item.events));
+    assert.ok(res.content[0].text.includes(item.frag), 'error should mention ' + item.frag + ', got: ' + res.content[0].text);
+  }
+  // A bad cron must not be silently turned into every-minute "* * * * *" and stored.
+  const stored = resolveAgentState(mem.get('agent:main'), cfg).randomEvents;
+  assert.equal(stored.length, initialCount, 'rejected writes leave events untouched');
+
+  // Valid full array writes clean, normalized events (ids assigned, values clamped).
+  const good = await configSet.execute('c1', { scope: 'agent', patch: { randomEvents: [
+    { name: 'Morning', text: 'a new day', cron: '0 9 * * *', probability: 0.4 },
+  ] } });
+  assert.equal(good.details.ok, true, 'valid event array applies: ' + good.content[0].text);
+  const events = resolveAgentState(mem.get('agent:main'), cfg).randomEvents;
+  assert.equal(events.length, 1);
+  assert.ok(events[0].id, 'sanitized event has an id');
+  assert.equal(events[0].cron, '0 9 * * *');
 });
 
 test('scheduleSet add reports the new id; scheduleQuery shows ids for editing', async () => {

@@ -1,12 +1,15 @@
 /**
  * openclaw-psyche-flow — injection block assembly.
  *
- * Output order: guard → <psyche-data> open → context (time + activity) → mood → events → schedule →
- * </psyche-data> close → instruction. The wrapper is a structural boundary: data text is escaped so a
- * forged closing tag cannot break out of the data region, and the behavior instruction sits outside it.
- * Over budget, shrink in this order: schedule → events → mood → context → instruction. The guard and
- * the wrapper tags are never truncated: if the guard cannot fit, an empty block is returned and the
- * caller logs an error. Separators are counted exactly; length is measured by codepoints. Pure, no mutation.
+ * Output order: guard → <psyche-flow> open → [context → events → schedule] inside <data> → </data> close
+ * → mood → instruction → </psyche-flow> close. Two nested boundaries: the outer flow wrapper holds the
+ * whole guidance stream; the inner <data> holds untrusted free text and is the only scope the guard
+ * disowns. Mood and instruction sit OUTSIDE <data>, so the guard never negates them. Dynamic text is
+ * HTML-escaped so a forged closing tag cannot break out. Over budget, shrink data in this order:
+ * schedule → events → context; if the data region empties, drop its wrapper pair; then drop mood, then
+ * the whole instruction (never a half-sentence). Guard and flow tags are never truncated: if they
+ * cannot fit, an empty block is returned and the caller logs an error. Separators are counted exactly;
+ * length is measured by codepoints. Pure, no mutation.
  */
 import { clamp } from './utils.js';
 import {
@@ -26,15 +29,17 @@ import { INJECTION_LIMITS, type ResolvedConfig } from './config.js';
 
 const clen = (s: string): number => [...s].length;
 
-/** Structural wrapper around the data region. The instruction is appended after the close tag. */
-export const DATA_OPEN_TAG = '<psyche-data>';
-export const DATA_CLOSE_TAG = '</psyche-data>';
+/** Structural wrappers. Flow holds the whole guidance stream; data holds only untrusted free text. */
+export const FLOW_OPEN_TAG = '<psyche-flow>';
+export const FLOW_CLOSE_TAG = '</psyche-flow>';
+export const DATA_OPEN_TAG = '<data>';
+export const DATA_CLOSE_TAG = '</data>';
 
 /**
- * Neutralize angle brackets in dynamic data before it enters the wrapper. Without this, a schedule
- * note or event text containing `</psyche-data>` could forge a close tag and break out of the data
- * region. `&` first so the escapes themselves are not re-escaped. Applied only in injection, so the
- * stored value stays verbatim (views and tools still show the original text).
+ * Neutralize angle brackets in dynamic data before it enters the <data> region. Without this, a
+ * schedule note or event text containing `</data>` or `</psyche-flow>` could forge a close tag and
+ * break out. `&` first so the escapes themselves are not re-escaped. Applied only in injection, so
+ * the stored value stays verbatim (views and tools still show the original text).
  */
 function escapeDataText(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -75,43 +80,64 @@ interface InjectionParts {
 
 /**
  * Assemble the injection within `maxChars` (internal clamp 200..6000; live callers pass a tier limit).
- * The guard is the safety boundary and is never truncated: if it cannot fit, fail closed with an empty
- * block (the caller logs an error). The four data blocks are HTML-escaped and wrapped in a fixed
- * <psyche-data> pair; neither wrapper tag is ever cut. The behavior instruction sits outside the close
- * tag and shrinks last. Otherwise the lowest-priority non-empty data block is cut by the exact overflow
- * until it fits. No pre-allocation, no final hard cut.
+ * One outer <psyche-flow> holds the whole stream; an inner <data> holds only untrusted free text and is
+ * the sole scope the guard disowns. Guard and both flow tags are structural and never truncated: if
+ * that skeleton cannot fit, fail closed with an empty block (the caller logs an error). The data blocks
+ * are HTML-escaped; over budget they shrink schedule → events → context, then the empty <data> pair is
+ * dropped. Mood and the behavior instruction sit outside <data>, are kept whole, and drop as single
+ * pieces only after the data region is gone — never a half-sentence. No pre-allocation, no final hard cut.
  */
 export function buildInjection(p: InjectionParts): string {
   const maxChars = Number.isFinite(p.maxChars) ? clamp(Math.floor(p.maxChars), 200, 6000) : 1200;
-  // Fail closed: never cut the guard. If even it cannot fit, inject nothing.
-  if (clen(p.guardText) > maxChars) return '';
-  // index: 0 guard · 1 open tag · 2 context · 3 mood · 4 events · 5 schedule · 6 close tag · 7 instruction
+  // index: 0 flow open · 1 guard · 2 data open · 3 context · 4 events · 5 schedule ·
+  //        6 data close · 7 mood · 8 instruction · 9 flow close
   const blocks = [
+    FLOW_OPEN_TAG,
     p.guardText,
     DATA_OPEN_TAG,
     escapeDataText(p.contextText),
-    escapeDataText(p.moodText),
     escapeDataText(p.eventsText),
     escapeDataText(p.scheduleText),
     DATA_CLOSE_TAG,
+    p.moodText,
     p.instructionText,
+    FLOW_CLOSE_TAG,
   ];
   const live = (): string[] => blocks.filter((b) => b !== '');
   const size = (): number => {
     const list = live();
     return list.reduce((n, b) => n + clen(b), 0) + Math.max(0, list.length - 1) * 2;
   };
-  // Shrink data first (schedule → events → mood → context), then the instruction. The guard and both
-  // wrapper tags are structural and excluded — they either fit whole or the whole block is empty.
-  const shrinkOrder = [5, 4, 3, 2, 7];
+  // Skeleton = flow tags + guard, all structural. Fail closed before emitting any unguarded data.
+  const skeleton = clen(FLOW_OPEN_TAG) + clen(FLOW_CLOSE_TAG) + clen(p.guardText) + 4;
+  if (skeleton > maxChars) return '';
+  // An empty data region never emits an empty <data> pair.
+  if (blocks[3] === '' && blocks[4] === '' && blocks[5] === '') {
+    blocks[2] = '';
+    blocks[6] = '';
+  }
+  // Shrink untrusted data first (schedule → events → context) by the exact overflow. Mood and the
+  // instruction are kept whole: only after the data region is gone are they dropped as single pieces.
+  const dataOrder = [5, 4, 3];
   let total = size();
   while (total > maxChars) {
-    const i = shrinkOrder.find((idx) => blocks[idx] !== '');
-    if (i === undefined) break;
-    blocks[i] = cutEnd(blocks[i], total - maxChars);
-    total = size();
+    const i = dataOrder.find((idx) => blocks[idx] !== '');
+    if (i !== undefined) {
+      blocks[i] = cutEnd(blocks[i], total - maxChars);
+      total = size();
+      continue;
+    }
+    // Data region emptied → drop its now-empty wrapper pair.
+    if (blocks[2] !== '' || blocks[6] !== '') {
+      blocks[2] = '';
+      blocks[6] = '';
+      total = size();
+      continue;
+    }
+    if (blocks[7] !== '') { blocks[7] = ''; total = size(); continue; } // mood whole
+    if (blocks[8] !== '') { blocks[8] = ''; total = size(); continue; } // instruction whole
+    return ''; // skeleton cannot fit → fail closed
   }
-
   return live().join('\n\n');
 }
 

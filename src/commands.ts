@@ -89,8 +89,8 @@ function settleSnapshot(state: AgentState, config: ResolvedConfig, now: number):
 function moodSummary(shown: Record<string, number>): string {
   const top = rankEmotions(shown, 2, ['calm'])
     .filter((e) => e.share > 0)
-    .map((e) => `${e.id} ${(e.share * 100).toFixed(2)}%`);
-  return top.length > 0 ? top.join(' · ') : `calm ${((shown.calm ?? 0) * 100).toFixed(2)}%`;
+    .map((e) => `${e.id} ${Math.round(e.share * 100)}%`);
+  return top.length > 0 ? top.join(' · ') : `calm ${Math.round((shown.calm ?? 0) * 100)}%`;
 }
 
 const whitelistLabel = (config: ResolvedConfig): string =>
@@ -104,7 +104,7 @@ function renderStatus(state: AgentState, config: ResolvedConfig, now: number): s
     `  agent: ${state.agentId} · whitelist: ${whitelistLabel(config)} · timezone: ${s.resolved.timezone}`,
     `  mood: ${moodSummary(displayShares(s.emotions))}`,
     `  sleepiness: ${s.sleepiness.toFixed(2)}/100 · activity: ${s.act.kind === 'item' ? formatItem(s.act.item) : 'free time now'}`,
-    `  emotions: ${s.resolved.emotionCategories.length} · schedule: ${config.scheduleItems.length} global + ${state.scheduleItems.length} agent · events: ${s.resolved.randomEventsEnabled ? 'on' : 'off'} (${s.resolved.randomEvents.length})`,
+    `  schedule: ${config.scheduleItems.length} global + ${state.scheduleItems.length} agent · events: ${s.resolved.randomEventsEnabled ? 'on' : 'off'} (${s.resolved.randomEvents.length})`,
     '  Details: /psyche verbose · /psyche help',
   ].join('\n');
 }
@@ -118,7 +118,7 @@ function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): 
 
   const emotionLines = EMOTION_IDS.map((id) => {
     const internal = s.emotions[id] ?? 0;
-    return `  ${id.padEnd(10)} internal ${internal.toFixed(6)}   display ${((shown[id] ?? 0) * 100).toFixed(2).padStart(6)}%`;
+    return `  ${id.padEnd(10)} internal ${internal.toFixed(6)}   display ${String(Math.round((shown[id] ?? 0) * 100)).padStart(3)}%`;
   });
   const internalSum = EMOTION_IDS.reduce((sum, id) => sum + (s.emotions[id] ?? 0), 0);
 
@@ -182,7 +182,7 @@ function renderMood(state: AgentState, config: ResolvedConfig, now: number): str
   const shown = displayShares(s.emotions);
   const lines = Object.entries(shown)
     .sort((a, b) => b[1] - a[1])
-    .map(([id, share]) => `  ${id.padEnd(10)} ${(share * 100).toFixed(2).padStart(6)}%`);
+    .map(([id, share]) => `  ${id.padEnd(10)} ${String(Math.round(share * 100)).padStart(3)}%`);
   return [
     'Mood (current):',
     ...lines,

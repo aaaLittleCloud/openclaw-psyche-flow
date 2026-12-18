@@ -13,8 +13,10 @@ import crypto from 'node:crypto';
 import { clamp, laterTimestamp } from './utils.js';
 import { applySchedule, formatScheduleText, validateEntry, isValidTimezone } from './schedule.js';
 import {
-  sanitizeEvents, validateEventGroups, parseCron, RESERVED_EVENT_IDS, sanitizeEmotionDelta, type RandomEvent,
+  sanitizeEvents, validateEventGroups, ensureEventIds, parseCron, RESERVED_EVENT_IDS, sanitizeEmotionDelta,
+  type RandomEvent,
 } from './events.js';
+import { EMOTION_IDS, DELTA_IDS } from './emotions.js';
 import { INJECTION_LIMITS, resolveConfig, type ResolvedConfig } from './config.js';
 import { applyMoodDeltas, displayShares, sharpenEmotions } from './mood-math.js';
 import { advanceEmotionState } from './advance.js';
@@ -152,7 +154,7 @@ function validateEventEntry(raw: unknown, partial: boolean): ValidateEventEntryR
   if (e.emotionDelta !== undefined && e.emotionDelta !== null) {
     if (typeof e.emotionDelta !== 'object' || Array.isArray(e.emotionDelta)) problems.push('emotionDelta must be an object');
     else for (const [k, v] of Object.entries(e.emotionDelta as Record<string, unknown>)) {
-      if (!['joy', 'sadness', 'anger', 'fear', 'disgust', 'surprise', 'contempt'].includes(k)) problems.push(`Unknown emotionDelta key "${k}"`);
+      if (!(DELTA_IDS as readonly string[]).includes(k)) problems.push(`Unknown emotionDelta key "${k}"`);
       else if (!Number.isFinite(Number(v))) problems.push(`emotionDelta.${k} must be a number`);
     }
     if (problems.length === 0) entry.emotionDelta = sanitizeEmotionDelta(e.emotionDelta);
@@ -560,20 +562,102 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           return fail(ignored.length > 0 ? `No modifiable fields (unknown keys: ${ignored.join(', ')})` : 'patch must not be empty');
         }
 
-        // Validate supplied values explicitly instead of silently clamping/falling back in resolveConfig.
-        // Reject with the offending value and the accepted range so the model can correct the call.
-        const rangeFields: Record<string, [number, number]> = {
+        // Validate every writable scalar at the boundary. resolveConfig silently clamps/falls back,
+        // so reject bad values here with the offending value and the expected type/range. Strict
+        // types matter: Number(null)=0, Number([])=0 and Number(true)=1 would otherwise pass as valid.
+        const invalid = (key: string, value: unknown, expected: string): string =>
+          `Invalid ${key}: ${JSON.stringify(value)}; expected ${expected}`;
+        const numberField = (key: string, value: unknown, lo: number, hi: number): string | null =>
+          (typeof value === 'number' && Number.isFinite(value) && value >= lo && value <= hi)
+            ? null : invalid(key, value, `a number in ${lo}..${hi}`);
+        const boolField = (key: string, value: unknown): string | null =>
+          typeof value === 'boolean' ? null : invalid(key, value, 'a boolean');
+
+        for (const [key, [lo, hi]] of Object.entries({
           refreshMinutes: [1, 60], sleepiness: [0, 100], initialSleepiness: [0, 100],
-        };
-        for (const [key, [lo, hi]] of Object.entries(rangeFields)) {
+        })) {
           if (!(key in filtered)) continue;
-          const n = Number(filtered[key]);
-          if (!Number.isFinite(n) || n < lo || n > hi) {
-            return fail(`Invalid ${key}: ${JSON.stringify(filtered[key])}; expected a number in ${lo}..${hi}`);
-          }
+          const err = numberField(key, filtered[key], lo, hi);
+          if (err) return fail(err);
+        }
+        for (const key of ['randomEventsEnabled', 'voiceOutput', 'stickersOutput']) {
+          if (!(key in filtered)) continue;
+          const err = boolField(key, filtered[key]);
+          if (err) return fail(err);
         }
         if ('timezone' in filtered && !isValidTimezone(filtered.timezone)) {
-          return fail(`Invalid timezone: ${JSON.stringify(filtered.timezone)}; expected an IANA name such as Asia/Shanghai or UTC`);
+          return fail(invalid('timezone', filtered.timezone, 'an IANA name such as Asia/Shanghai or UTC'));
+        }
+        if ('randomEvents' in filtered) {
+          const events = filtered.randomEvents;
+          if (!Array.isArray(events)) {
+            return fail(invalid('randomEvents', events, 'an array of events; use psyche_event_set to edit events'));
+          }
+          if (events.length > MAX_TOOL_ENTRIES) {
+            return fail(invalid('randomEvents', `${events.length} entries`, `at most ${MAX_TOOL_ENTRIES} events`));
+          }
+          // Full-array write: validate every entry with the same strict rules as psyche_event_set,
+          // then write the sanitized result. Otherwise resolveConfig's lenient sanitizeEvents would
+          // silently repair a bad cron into "* * * * *" (every minute) instead of rejecting it.
+          const problems: string[] = [];
+          const withIds = ensureEventIds(events);
+          const cleaned: RandomEvent[] = [];
+          const ids = new Set<string>();
+          for (const [i, raw] of withIds.entries()) {
+            const v = validateEventEntry(raw, false);
+            if (!v.ok) { problems.push(`randomEvents[${i}]: ${v.error}`); continue; }
+            const id = v.entry?.id as string;
+            if (ids.has(id)) { problems.push(`randomEvents[${i}]: duplicate id "${id}"`); continue; }
+            ids.add(id);
+            const item = sanitizeEvents([v.entry])[0];
+            if (!item) { problems.push(`randomEvents[${i}]: invalid after sanitize`); continue; }
+            cleaned.push(item);
+          }
+          if (problems.length > 0) return fail(problems.join('; '));
+          const groups = validateEventGroups(cleaned);
+          if (groups) return fail(groups.error || 'Random event exclusive group probability sum exceeds 1');
+          filtered.randomEvents = cleaned;
+        }
+        if ('sleepinessCfg' in filtered) {
+          const sc = filtered.sleepinessCfg;
+          if (!sc || typeof sc !== 'object' || Array.isArray(sc)) {
+            return fail(invalid('sleepinessCfg', sc, 'an object with drainPerReplyChar in 0..1'));
+          }
+          if ('drainPerReplyChar' in sc) {
+            const err = numberField('sleepinessCfg.drainPerReplyChar', (sc as Record<string, unknown>).drainPerReplyChar, 0, 1);
+            if (err) return fail(err);
+          }
+        }
+        if ('emotions' in filtered) {
+          const em = filtered.emotions;
+          if (!em || typeof em !== 'object' || Array.isArray(em)) {
+            return fail(invalid('emotions', em, 'an object with a categories array'));
+          }
+          if ('categories' in em) {
+            const cats = (em as Record<string, unknown>).categories;
+            if (!Array.isArray(cats)) return fail(invalid('emotions.categories', cats, 'an array'));
+            const seenIds = new Set<string>();
+            for (const cat of cats) {
+              if (!cat || typeof cat !== 'object' || Array.isArray(cat)) {
+                return fail(invalid('emotions.categories[]', cat, 'an object with a known id'));
+              }
+              const c = cat as Record<string, unknown>;
+              if (typeof c.id !== 'string' || !(EMOTION_IDS as readonly string[]).includes(c.id)) {
+                return fail(invalid('emotions.categories[].id', c.id, `one of ${EMOTION_IDS.join(', ')}`));
+              }
+              if (seenIds.has(c.id)) return fail(invalid('emotions.categories[].id', c.id, 'unique ids'));
+              seenIds.add(c.id);
+              if (c.id === 'calm') {
+                if (c.halfLifeHours !== undefined && c.halfLifeHours !== null) {
+                  return fail(invalid('emotions.categories[calm].halfLifeHours', c.halfLifeHours, 'absent or null (calm has no half-life)'));
+                }
+                continue;
+              }
+              if (c.halfLifeHours === undefined || c.halfLifeHours === null) continue;
+              const err = numberField(`emotions.categories[${c.id}].halfLifeHours`, c.halfLifeHours, 0.1, 720);
+              if (err) return fail(err);
+            }
+          }
         }
 
         const resolvedPatch: Record<string, unknown> = { ...filtered };
