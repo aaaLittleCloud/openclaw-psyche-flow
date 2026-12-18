@@ -80,10 +80,12 @@ test('admin switches do not enter template persistence (whitelist/allSessions/in
   assert.equal('injectionMode' in round, false, 'injectionMode smuggled by a malicious template should also be stripped');
 });
 
-test('voiceOutput does not enter template persistence (agent-level switch, scope=agent only)', () => {
-  const cfg = resolveConfig({ voiceOutput: true, timezone: 'UTC' });
+test('voice/sticker switches do not enter template persistence (agent-level, scope=agent only)', () => {
+  const cfg = resolveConfig({ voiceOutput: true, stickersOutput: true, timezone: 'UTC' });
   const t = templateFromConfig(cfg);
   assert.equal('voiceOutput' in t, false, 'template should not contain voiceOutput');
-  const round = sanitizeTemplateState({ voiceOutput: true, timezone: 'UTC' });
+  assert.equal('stickersOutput' in t, false, 'template should not contain stickersOutput');
+  const round = sanitizeTemplateState({ voiceOutput: true, stickersOutput: true, timezone: 'UTC' });
   assert.equal('voiceOutput' in round, false, 'voiceOutput smuggled by a malicious template should also be stripped');
+  assert.equal('stickersOutput' in round, false, 'stickersOutput smuggled by a malicious template should also be stripped');
 });

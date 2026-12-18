@@ -39,6 +39,7 @@ function systemTimezone(): string {
 export const DEFAULTS = deepFreeze({
   allSessions: false,
   voiceOutput: false,
+  stickersOutput: false,
   whitelist: [] as string[],
   injectionMode: 'standard' as InjectionMode,
   refreshMinutes: 5,
@@ -69,6 +70,7 @@ export const DEFAULTS = deepFreeze({
 export interface ResolvedConfig {
   allSessions: boolean;
   voiceOutput: boolean;
+  stickersOutput: boolean;
   whitelist: string[];
   timezone: string;
   injectionMode: InjectionMode;
@@ -108,6 +110,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
   return {
     allSessions: typeof r.allSessions === 'boolean' ? r.allSessions : DEFAULTS.allSessions,
     voiceOutput: typeof r.voiceOutput === 'boolean' ? r.voiceOutput : DEFAULTS.voiceOutput,
+    stickersOutput: typeof r.stickersOutput === 'boolean' ? r.stickersOutput : DEFAULTS.stickersOutput,
     whitelist,
     timezone: isValidTimezone(r.timezone) ? String(r.timezone).trim() : systemTimezone(),
     injectionMode: parseInjectionMode(r.injectionMode),

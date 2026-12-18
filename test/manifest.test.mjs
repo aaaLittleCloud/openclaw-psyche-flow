@@ -24,7 +24,7 @@ test('manifest: scheduleItems schema fields', () => {
   const item = manifest.configSchema.properties.scheduleItems.items;
   assert.equal(item.additionalProperties, false);
   assert.deepEqual(Object.keys(item.properties).sort(),
-    ['date', 'emotionTargets', 'end', 'id', 'note', 'sleepinessRate', 'start', 'tauHours', 'title', 'weekday'].sort());
+    ['date', 'end', 'id', 'note', 'sleepinessRate', 'start', 'stickerGain', 'title', 'voiceGain', 'weekday'].sort());
   assert.ok(!item.required.includes('type'), 'type is not a schedule field');
   for (const field of ['title', 'start', 'end', 'sleepinessRate']) {
     assert.ok(item.required.includes(field), `${field} must be required`);

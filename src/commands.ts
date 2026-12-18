@@ -10,7 +10,7 @@
  *   /psyche help            → command list
  *
  * Commands are gated by the same whitelist as tools (fail-closed on a real agent id).
- * State views settle time-driven decay/targets to `now` but never persist or roll random events.
+ * State views settle time-driven decay to `now` but never persist or roll random events.
  */
 import { authorizeTool, type AgentContextLike } from './whitelist.js';
 import { INJECTION_LIMITS, type ResolvedConfig } from './config.js';
@@ -74,8 +74,7 @@ function settleSnapshot(state: AgentState, config: ResolvedConfig, now: number):
   const act = currentActivity(items, now, resolved.timezone);
   const slot = act.kind === 'item' ? act.item : null;
   const emotions = advanceEmotionState(
-    resolved.emotionCategories, state.emotions, slot?.emotionTargets ?? null, slot?.tauHours ?? 2,
-    state.updatedAt, now,
+    resolved.emotionCategories, state.emotions, state.updatedAt, now,
   );
   let sleepiness = state.sleepiness;
   let sleepinessDtHours = 0;
@@ -110,7 +109,7 @@ function renderStatus(state: AgentState, config: ResolvedConfig, now: number): s
   ].join('\n');
 }
 
-/** Detailed state: full-precision emotions, sleepiness sources, activity/targets, effects, events, config. */
+/** Detailed state: full-precision emotions, sleepiness sources, activity/gains, effects, events, config. */
 function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): string {
   const s = settleSnapshot(state, config, now);
   const r = s.resolved;
@@ -126,8 +125,8 @@ function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): 
   const rate = s.slot
     ? `${(s.slot.sleepinessRate ?? 0).toFixed(3)}/h → limit ${(s.slot.sleepinessRate ?? 0) >= 0 ? 100 : 0} (dt=${s.sleepinessDtHours.toFixed(2)}h)`
     : 'none (holds)';
-  const slotTargets = s.slot?.emotionTargets
-    ? Object.entries(s.slot.emotionTargets).map(([k, v]) => `${k}=${v}`).join(', ')
+  const slotGains = s.slot
+    ? `voice=${s.slot.voiceGain ?? 1} · sticker=${s.slot.stickerGain ?? 1}`
     : 'none';
 
   const effects = state.activeEffects.filter((e) => Number.isFinite(e.endsAt) && e.endsAt > now);
@@ -142,7 +141,7 @@ function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): 
     .join(' · ');
   const overrideKeys = [
     'sleepinessCfg', 'timezone', 'refreshMinutes', 'emotionCategories',
-    'randomEvents', 'randomEventsEnabled', 'voiceOutput',
+    'randomEvents', 'randomEventsEnabled', 'voiceOutput', 'stickersOutput',
   ].filter((k) => (state as unknown as Record<string, unknown>)[k] !== undefined);
 
   return [
@@ -159,7 +158,7 @@ function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): 
     '',
     'Activity:',
     `  now: ${s.act.kind === 'item' ? formatItem(s.act.item) : 'free time now'}`,
-    `  slot emotion targets: ${slotTargets}`,
+    `  slot output gains: ${slotGains}`,
     '',
     `Active effects (${effects.length}):`,
     ...effectLines,
@@ -168,7 +167,7 @@ function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): 
     ...eventLines,
     '',
     'Config (resolved):',
-    `  timezone: ${r.timezone} · injection: ${config.injectionMode} (${INJECTION_LIMITS[config.injectionMode]} chars) · refreshMinutes: ${r.refreshMinutes} · voice: ${r.voiceOutput ? 'on' : 'off'}`,
+    `  timezone: ${r.timezone} · injection: ${config.injectionMode} (${INJECTION_LIMITS[config.injectionMode]} chars) · refreshMinutes: ${r.refreshMinutes} · voice: ${r.voiceOutput ? 'on' : 'off'} · stickers: ${r.stickersOutput ? 'on' : 'off'}`,
     `  half-lives: ${halfLives}`,
     `  agent overrides: ${overrideKeys.length > 0 ? overrideKeys.join(', ') : 'none'}`,
     '',

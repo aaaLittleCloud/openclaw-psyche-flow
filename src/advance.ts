@@ -1,15 +1,15 @@
 /**
  * openclaw-psyche-flow — time-driven agent-state advancement chain.
  *
- * Emotion and sleepiness are judged per-emotion, not per-slot:
- *  - Emotion shares with a target in the active slot approach that target exponentially; every other
- *    non-calm emotion keeps decaying by its own half-life (a slot does not freeze untargeted emotions).
+ * Emotion and sleepiness move on independent clocks:
+ *  - Every non-calm emotion decays exponentially to ZERO by its own half-life, always, whether or not a
+ *    schedule slot is active. Instant changes come only from psyche_feel / event deltas.
  *  - Sleepiness is driven by the active slot's signed rate (positive → 100, negative → 0) and holds
  *    outside slots; random events may apply one-shot deltas, and reply drain is applied at agent_end.
  * Random events then roll (one-shot deltas) and active effects expire. All functions are pure.
  */
 import { advanceEmotions } from './emotions.js';
-import { approachEmotions, mergeEmotionRegimes, sharpenEmotions } from './mood-math.js';
+import { sharpenEmotions } from './mood-math.js';
 import { advanceSleepiness } from './energy.js';
 import { currentActivity } from './schedule.js';
 import { rollDailyEvents, expireEvents } from './events.js';
@@ -19,35 +19,25 @@ import type { ResolvedConfig } from './config.js';
 import { laterTimestamp } from './utils.js';
 
 /**
- * Advance emotion shares with per-emotion regimes: targeted emotions approach their scheduled
- * target; untargeted non-calm emotions decay by their own half-life over the same elapsed time.
- * With no targets at all this reduces to plain half-life decay.
+ * Advance emotion shares by half-life decay: every non-calm emotion decays exponentially to ZERO
+ * over the elapsed time, calm is the remainder. A one-shot contrast update then splits a near-tie
+ * at this shared advancement point so every caller (hooks and views) sees the same settled distribution.
  */
 export function advanceEmotionState(
   categories: unknown,
   emotions: unknown,
-  slotTargets: unknown,
-  tauHours: number,
   updatedAt: unknown,
   now: number,
 ): Record<string, number> {
-  const targets = (slotTargets && typeof slotTargets === 'object' && !Array.isArray(slotTargets))
-    ? slotTargets as Record<string, number> : null;
-  const dtHours = now > Number(updatedAt) ? (now - Number(updatedAt)) / 3600e3 : 0;
   const decayed = advanceEmotions(categories, emotions, updatedAt, now).values;
-  const settled = (!targets || Object.keys(targets).length === 0)
-    ? decayed
-    : mergeEmotionRegimes(approachEmotions(emotions, targets, dtHours, tauHours), decayed, targets);
-  // One-shot contrast update: sharpen a near-tie here at the shared advancement point so every
-  // caller (hooks and views) sees a settled distribution, never a raw tie.
-  return sharpenEmotions(settled);
+  return sharpenEmotions(decayed);
 }
 
 /**
- * Full advancement (the single entry for before_prompt_build): schedule-driven approach or decay,
- * random-event roll (one-shot deltas) and effect expiry. Config-override fields fall back to global
- * config; the returned state preserves the original override/unset shape without materializing fallback
- * values. Sleepiness drain by reply length happens at agent_end, not here.
+ * Full advancement (the single entry for before_prompt_build): half-life emotion decay,
+ * schedule-driven sleepiness rate, random-event roll (one-shot deltas) and effect expiry. Config-override
+ * fields fall back to global config; the returned state preserves the original override/unset shape without
+ * materializing fallback values. Sleepiness drain by reply length happens at agent_end, not here.
  */
 export function advanceAgentState(
   state: AgentState,
@@ -59,12 +49,10 @@ export function advanceAgentState(
 
   const act = currentActivity(items, now, resolved.timezone);
   const slot = act.kind === 'item' ? act.item : null;
-  const emotionTargets = slot?.emotionTargets ?? null;
   const sleepinessRate = slot?.sleepinessRate ?? 0;
-  const tau = slot?.tauHours ?? 2;
 
   const emotions = advanceEmotionState(
-    resolved.emotionCategories, state.emotions, emotionTargets, tau, state.updatedAt, now,
+    resolved.emotionCategories, state.emotions, state.updatedAt, now,
   );
 
   let sleepiness = state.sleepiness;

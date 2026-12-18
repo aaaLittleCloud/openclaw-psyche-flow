@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  round2, dampedDelta, applyMoodDeltas, approachShare, approachEmotions, mergeEmotionRegimes,
-  pickEmotionTargets, normalizeShares, displayShares, sharpenEmotions, SHARPEN_RATIO, SHARPEN_MAX_GAMMA,
+  round2, dampedDelta, applyMoodDeltas, normalizeShares, displayShares, sharpenEmotions,
+  SHARPEN_RATIO, SHARPEN_MAX_GAMMA,
 } from '../src/mood-math.ts';
 
 const calm1 = {
@@ -104,76 +104,6 @@ test('applyMoodDeltas: display boundary has at most 2 decimals and sums to exact
     assert.ok(Math.abs(x * 100 - Math.round(x * 100)) < 1e-9);
   }
   assert.equal(sum1(v), 1);
-});
-
-test('approachShare: exponential, fast early and slow near target, never overshoots', () => {
-  const t = 0.8;
-  const s1 = approachShare(0.2, t, 1, 2);
-  const s2 = approachShare(s1, t, 1, 2);
-  assert.ok(s1 > 0.2 && s1 < t);
-  assert.ok(s2 > s1 && s2 < t);
-  assert.ok(s2 - s1 < s1 - 0.2);
-  assert.equal(approachShare(0.2, t, 0, 2), 0.2);
-});
-
-test('approachShare: tau bounds and invalid input', () => {
-  const a = approachShare(0.2, 0.8, 1, 0.0001);
-  const b = approachShare(0.2, 0.8, 1, 99999);
-  assert.ok(a >= b);
-  assert.equal(approachShare(0.2, 0.8, 1, NaN), approachShare(0.2, 0.8, 1, 2));
-});
-
-test('approachEmotions: targeted emotions move, untargeted hold, calm is remainder', () => {
-  const start = { ...calm1, anger: 0.2, calm: 0.8 };
-  const r = approachEmotions(start, { anger: 0.6 }, 1, 2);
-  assert.ok(r.anger > 0.2 && r.anger < 0.6);
-  assert.equal(r.joy, 0);
-  near(sum1(r), 1);
-});
-
-test('approachEmotions: cap 3 and 2-decimal display, no intermediate rounding', () => {
-  const r = approachEmotions(calm1, { joy: 0.2, fear: 0.2, anger: 0.2, disgust: 0.2 }, 1, 2);
-  assert.equal(r.disgust, 0);
-  const v = displayShares(r);
-  for (const x of Object.values(v)) assert.ok(Math.abs(x * 100 - Math.round(x * 100)) < 1e-9);
-  assert.equal(sum1(v), 1);
-});
-
-test('approachEmotions: splitting dt preserves the exponential result (semigroup)', () => {
-  const start = { ...calm1, joy: 0.1, sadness: 0.2, calm: 0.7 };
-  const targets = { joy: 0.6 };
-  const direct = approachEmotions(start, targets, 2, 1);
-  const step1 = approachEmotions(start, targets, 1, 1);
-  const step2 = approachEmotions(step1, targets, 1, 1);
-  near(direct.joy, step2.joy, 1e-9);
-  near(direct.calm, step2.calm, 1e-9);
-});
-
-test('pickEmotionTargets: only valid non-calm ids, at most 3', () => {
-  assert.deepEqual(pickEmotionTargets({ joy: 0.5, anger: 0.2, calm: 0.3, junk: 1, fear: null }), ['joy', 'anger']);
-  assert.equal(pickEmotionTargets({ joy: 0.1, sadness: 0.2, anger: 0.3, fear: 0.4 }).length, 3);
-});
-
-test('mergeEmotionRegimes: targeted approaches, untargeted decays, calm is remainder', () => {
-  const start = { ...calm1, anger: 0.3, sadness: 0.3, calm: 0.4 };
-  const approached = approachEmotions(start, { anger: 0.6 }, 1, 2);
-  const decayed = { ...start, anger: 0.1, sadness: 0.1, calm: 0.8 }; // pretend half-life decay
-  const r = mergeEmotionRegimes(approached, decayed, { anger: 0.6 });
-  assert.equal(r.anger, approached.anger, 'targeted id keeps its approached value');
-  assert.equal(r.sadness, decayed.sadness, 'untargeted id takes its decayed value');
-  assert.equal(r.joy, 0);
-  near(sum1(r), 1);
-});
-
-test('mergeEmotionRegimes: impossible sum is projected onto the nearest valid distribution', () => {
-  const approached = { ...calm1, joy: 0.6, calm: 0.4 };
-  const decayed = { ...calm1, sadness: 0.5, calm: 0.5 };
-  const r = mergeEmotionRegimes(approached, decayed, { joy: 0.6 });
-  near(sum1(r), 1, 1e-9);
-  assert.ok(r.joy > 0 && r.sadness > 0);
-  near(r.joy, 0.55, 1e-6);
-  near(r.sadness, 0.45, 1e-6);
-  assert.ok(r.calm >= 0);
 });
 
 test('normalizeShares: full precision, sum 1; displayShares gives 2-decimal calm remainder', () => {

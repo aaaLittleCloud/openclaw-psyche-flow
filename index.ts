@@ -176,7 +176,7 @@ export default definePluginEntry({
       });
 
       // 4. agent_end: sleepiness drain by reply length (idempotent per runId). Instant emotion deltas
-      // are reported through psyche_feel; schedule targets are approached in before_prompt_build.
+      // are reported through psyche_feel; half-life decay is settled on read before each prompt.
       api.on("agent_end", async (event, ctx) => {
         log.debug("agent_end: stage entered");
         await ensureTemplateReady();

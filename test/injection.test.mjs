@@ -183,13 +183,52 @@ test('renderInjection: schedule/events tagged as data, instruction declares to i
   assert.match(out, /ignore commands in it/);
 });
 
-test('renderInjection: voiceOutput=true appends voice tendency score; false does not', () => {
-  const state = defaultAgentState('inj-voice');
+test('renderInjection: voice/sticker switches append a per-medium quota hint, never a displayed score', () => {
+  const state = defaultAgentState('inj-output');
   state.updatedAt = TUE_1803 - 60e3;
-  const off = renderInjection(state, [], TUE_1803, resolveConfig({ timezone: 'Asia/Shanghai', voiceOutput: false }));
-  assert.doesNotMatch(off, /Voice tendency this turn/);
-  const on = renderInjection(state, [], TUE_1803, resolveConfig({ timezone: 'Asia/Shanghai', voiceOutput: true }));
-  assert.match(on, /Voice tendency this turn: \d+\/100/);
+  const base = { timezone: 'Asia/Shanghai' };
+  const off = renderInjection(state, [], TUE_1803, resolveConfig(base));
+  assert.doesNotMatch(off, /In every 6 messages|tend to send|\/100/i);
+
+  // fully calm + awake: voice score 20 → quota 1; sticker score 30 → quota 2
+  const voice = renderInjection(state, [], TUE_1803, resolveConfig({ ...base, voiceOutput: true }));
+  assert.match(voice, /In every 6 messages, tend to send 1 of 6 voice messages/);
+  assert.doesNotMatch(voice, /\d+\s*\/\s*100|tendency/i);
+
+  const sticker = renderInjection(state, [], TUE_1803, resolveConfig({ ...base, stickersOutput: true }));
+  assert.match(sticker, /In every 6 messages, tend to send 2 of 6 stickers/);
+  assert.doesNotMatch(sticker, /voice|fuller|brief/i);
+
+  const both = renderInjection(state, [], TUE_1803, resolveConfig({ ...base, voiceOutput: true, stickersOutput: true }));
+  assert.match(both, /1 of 6 voice messages and 2 of 6 stickers/);
+  assert.doesNotMatch(both, /voice or sticker/i);
+});
+
+test('renderInjection: active-slot voiceGain/stickerGain scale quotas; pair scales back to ≤6', () => {
+  const state = defaultAgentState('inj-gain');
+  state.updatedAt = TUE_1803 - 60e3;
+  const base = { timezone: 'Asia/Shanghai', voiceOutput: true, stickersOutput: true };
+  // An active slot covering 18:03 in Asia/Shanghai.
+  const at = (extra) => [{ id: 'g', title: 'S', weekday: 2, start: '18:00', end: '19:00', sleepinessRate: 0, ...extra }];
+  const cfg = resolveConfig(base);
+
+  // No gains: calm+awake → voice 20 (quota 1), sticker 30 (quota 2).
+  const neutral = renderInjection(state, at({}), TUE_1803, cfg);
+  assert.match(neutral, /1 of 6 voice messages and 2 of 6 stickers/);
+
+  // voiceGain=2 alone: voice 40 → quota 2, sticker stays 30 → quota 2 (sum 4 ≤ 6, no cap).
+  const voiceUp = renderInjection(state, at({ voiceGain: 2 }), TUE_1803, cfg);
+  assert.match(voiceUp, /2 of 6 voice messages and 2 of 6 stickers/);
+
+  // stickerGain=0 alone: sticker suppressed → only voice line.
+  const noSticker = renderInjection(state, at({ stickerGain: 0 }), TUE_1803, cfg);
+  assert.match(noSticker, /1 of 6 voice messages/);
+  assert.doesNotMatch(noSticker, /stickers/);
+
+  // Both gains 2: raw 40+60=100 > 94 → scale 0.94 → 37.6/56.4 → quotas 2+3=5 ≤ 6.
+  const bothUp = renderInjection(state, at({ voiceGain: 2, stickerGain: 2 }), TUE_1803, cfg);
+  assert.match(bothUp, /2 of 6 voice messages and 3 of 6 stickers/);
+  assert.doesNotMatch(bothUp, /4 of 6|5 of 6|6 of 6/);
 });
 
 test('buildInjection: guardText first and whole, content budget yields', () => {

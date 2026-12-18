@@ -5,7 +5,7 @@ import { resolveConfig } from '../src/config.ts';
 
 const CONFIG_FIELDS = [
   'sleepinessCfg', 'timezone', 'refreshMinutes',
-  'emotionCategories', 'randomEvents', 'randomEventsEnabled', 'voiceOutput',
+  'emotionCategories', 'randomEvents', 'randomEventsEnabled', 'voiceOutput', 'stickersOutput',
 ];
 
 test('defaultAgentState: config-override fields are all unset (not persisted)', () => {
@@ -49,6 +49,7 @@ test('sanitizeAgentState: keeps and cleans explicit overrides; invalid scalar re
     ...defaultAgentState('s1'),
     timezone: 'UTC',
     voiceOutput: true,
+    stickersOutput: true,
     randomEventsEnabled: false,
     // invalid scalar: should revert to unset
     refreshMinutes: 'garbage',
@@ -56,6 +57,7 @@ test('sanitizeAgentState: keeps and cleans explicit overrides; invalid scalar re
   const cleaned = sanitizeAgentState(raw);
   assert.equal(cleaned.timezone, 'UTC');
   assert.equal(cleaned.voiceOutput, true);
+  assert.equal(cleaned.stickersOutput, true);
   assert.equal(cleaned.randomEventsEnabled, false);
   assert.equal(cleaned.refreshMinutes, undefined, 'invalid refreshMinutes should revert to unset');
   // fields not provided stay unset
@@ -83,21 +85,24 @@ test('sanitizeAgentState: unknown fields are dropped from persisted state', () =
 });
 
 test('resolveAgentState: unset fields fall back to global, explicit override wins', () => {
-  const cfg = resolveConfig({ timezone: 'UTC', injectionMode: 'max', voiceOutput: true });
+  const cfg = resolveConfig({ timezone: 'UTC', injectionMode: 'max', voiceOutput: true, stickersOutput: true });
   const s = defaultAgentState('s1', cfg);
   const r = resolveAgentState(s, cfg);
   assert.equal(r.timezone, 'UTC');
   assert.equal('injectionMode' in r, false, 'injectionMode is global-only, never an agent field');
   assert.equal(cfg.injectionMode, 'max');
   assert.equal(r.voiceOutput, true);
+  assert.equal(r.stickersOutput, true);
   assert.equal(r.sleepinessCfg.drainPerReplyChar, 0.01);
 
   // explicit override wins over global
   s.timezone = 'Asia/Shanghai';
   s.voiceOutput = false;
+  s.stickersOutput = false;
   const r2 = resolveAgentState(s, cfg);
   assert.equal(r2.timezone, 'Asia/Shanghai');
   assert.equal(r2.voiceOutput, false);
+  assert.equal(r2.stickersOutput, false);
   assert.equal('injectionMode' in r2, false, 'injectionMode cannot be overridden by agent state');
 });
 

@@ -3,17 +3,13 @@
  *
  * Entries: weekday(1..7) and date(YYYY-MM-DD) are mutually exclusive; start/end use HH:mm.
  * start<end within a day; start>end means the entry crosses midnight (the end is treated as the next
- * day). Entries are routine context: while active they drive emotion targets and the signed sleepiness
- * rate; those time-driven changes are settled on read from the stored timestamps.
+ * day). Entries are routine context: while active they drive the signed sleepiness rate and the
+ * voice/sticker output gains; those time-driven changes are settled on read from the stored timestamps.
  * Times are always millisecond timestamps; an invalid timezone falls back to the system timezone
  * (implemented via Intl.DateTimeFormat).
  */
 import crypto from 'node:crypto';
 import { sanitizeInlineText } from './utils.js';
-import { DELTA_IDS } from './emotions.js';
-
-/** Emotion share targets (0..1) applied while this schedule item is active; calm is never a target. */
-export type ScheduleEmotionTargets = Record<string, number>;
 
 export interface ScheduleItem {
   id: string;
@@ -23,12 +19,12 @@ export interface ScheduleItem {
   start: string;
   end: string;
   note: string;
-  /** Per-emotion target share (0..1, at most 3 non-calm ids) approached exponentially within the slot. */
-  emotionTargets?: ScheduleEmotionTargets;
   /** Signed sleepiness rate (−1..1 per hour) applied while the slot is active; positive → 100, negative → 0. */
   sleepinessRate: number;
-  /** Approach time constant in hours (0.1..720, default 2). */
-  tauHours?: number;
+  /** Multiplier on the voice tendency score while active (0..2, default 1). */
+  voiceGain?: number;
+  /** Multiplier on the sticker tendency score while active (0..2, default 1). */
+  stickerGain?: number;
 }
 
 const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -228,39 +224,18 @@ export function validateEntry(entry: unknown, partial = false, opts: ValidateEnt
     else result.note = s;
   } else if (!partial) result.note = '';
 
-  // Emotion targets: object of non-calm emotion id → target share (0..1), at most 3 entries.
-  if (has('emotionTargets')) {
-    const raw = e.emotionTargets;
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      problems.push('emotionTargets must be an object');
-    } else {
-      const targets: ScheduleEmotionTargets = {};
-      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-        const n = Number(v);
-        if (!(DELTA_IDS as readonly string[]).includes(k) || !Number.isFinite(n) || n < 0 || n > 1) {
-          problems.push(`emotionTargets.${k} must be a non-calm id with a share in 0..1`);
-          continue;
-        }
-        targets[k] = Math.round(n * 100) / 100;
-      }
-      if (Object.keys(targets).length > 3) problems.push('emotionTargets may contain at most 3 emotions');
-      else {
-        const targetSum = Object.values(targets).reduce((a, b) => a + b, 0);
-        if (targetSum > 1) problems.push('emotionTargets shares must sum to at most 1');
-        else result.emotionTargets = targets;
-      }
-    }
-  }
   // Sleepiness rate is mandatory on add: positive → limit 100, negative → limit 0, zero holds.
   if (has('sleepinessRate')) {
     const n = Number(e.sleepinessRate);
     if (!Number.isFinite(n) || n < -1 || n > 1) problems.push('sleepinessRate must be in -1..1');
     else result.sleepinessRate = Math.round(n * 1000) / 1000;
   } else if (!partial) problems.push('Missing sleepinessRate');
-  if (has('tauHours')) {
-    const n = Number(e.tauHours);
-    if (!Number.isFinite(n) || n < 0.1 || n > 720) problems.push('tauHours must be in 0.1..720');
-    else result.tauHours = Math.round(n * 100) / 100;
+  for (const key of ['voiceGain', 'stickerGain'] as const) {
+    if (has(key)) {
+      const n = Number(e[key]);
+      if (!Number.isFinite(n) || n < 0 || n > 2) problems.push(`${key} must be in 0..2`);
+      else result[key] = Math.round(n * 100) / 100;
+    }
   }
 
   if (result.start !== undefined && result.end !== undefined) {

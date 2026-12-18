@@ -20,7 +20,7 @@ import { sanitizeScheduleItems, type ScheduleItem } from './schedule.js';
 import type { KeyedStoreBackend } from './state-store.js';
 import { noopLog, type Logger } from './log.js';
 
-/** Persisted template (tool-editable fields that must survive restarts). voiceOutput is an agent-level switch, not a template field; scheduleItems lives in its own store. */
+/** Persisted template (tool-editable fields that must survive restarts). voiceOutput and stickersOutput are agent-level switches, not template fields; scheduleItems lives in its own store. */
 export interface TemplateState {
   version: 1;
   timezone: string;
@@ -38,7 +38,7 @@ export const TEMPLATE_FIELD_KEYS = [
   'initialSleepiness', 'randomEventsEnabled', 'randomEvents',
 ] as const;
 
-/** Extract the persistable template fields from ResolvedConfig (excluding whitelist/allSessions/voiceOutput, admin switches, and scheduleItems). */
+/** Extract the persistable template fields from ResolvedConfig (excluding whitelist/allSessions/voiceOutput/stickersOutput, admin switches, and scheduleItems). */
 export function templateFromConfig(cfg: ResolvedConfig): TemplateState {
   return {
     version: 1,

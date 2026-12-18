@@ -20,7 +20,7 @@ export { EMOTION_NAMES };
 export type EmotionId = (typeof EMOTION_IDS)[number];
 export type EmotionMap = Record<EmotionId, number>;
 
-/** Non-calm ids — the only keys that accept instant deltas or schedule targets. */
+/** Non-calm ids — the only keys that accept instant deltas. */
 export type DeltaId = Exclude<EmotionId, 'calm'>;
 
 /** The 7 non-calm ids in canonical order; calm is always the remainder, never a target. */

@@ -42,7 +42,7 @@ export interface ActiveEffect {
  * emotions/activeEffects/eventLastHit/eventLastMinute/scheduleItems)
  * always exist;
  * "config-override" fields (sleepinessCfg/timezone/refreshMinutes/
- * emotionCategories/randomEvents/randomEventsEnabled/voiceOutput) default to
+ * emotionCategories/randomEvents/randomEventsEnabled/voiceOutput/stickersOutput) default to
  * not persisted (unset), and only exist after an agent explicitly overrides them via
  * config_set scope=agent; on read, resolveAgentState(state, config) falls back to global values.
  */
@@ -65,6 +65,7 @@ export interface AgentState {
   randomEvents?: RandomEvent[];
   randomEventsEnabled?: boolean;
   voiceOutput?: boolean;
+  stickersOutput?: boolean;
 }
 
 /** Random-event config shape consumed by rollDailyEvents (switch + list). */

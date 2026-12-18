@@ -351,6 +351,27 @@ test('psyche_config_query reports the current state model', async () => {
   assert.match(text, /psyche_feel/);
   assert.match(text, /schedule/i);
   assert.match(text, /injection mode lean \(1200 chars/);
+  assert.match(text, /Voice output: off/);
+  assert.match(text, /Sticker output: off/);
+});
+
+test('configSet: stickersOutput is an agent-only switch', async () => {
+  const cfg = resolveConfig({ whitelist: ['main'] });
+  const { store, mem } = makeStore(cfg);
+  await store.set('main', defaultAgentState('main', cfg));
+  let nextCfg = cfg;
+  const tools = createTools({ store, getConfig: () => nextCfg, setConfig: (n) => { nextCfg = n; } }, CTX);
+  const configSet = tools.find((t) => t.name === 'psyche_config_set');
+
+  const agentRes = await configSet.execute('c1', { scope: 'agent', patch: { stickersOutput: true } });
+  assert.equal(agentRes.details.ok, true);
+  assert.equal(mem.get('agent:main').stickersOutput, true);
+  assert.match(agentRes.content[0].text, /stickersOutput/);
+
+  const templateRes = await configSet.execute('c2', { scope: 'template', patch: { stickersOutput: true } });
+  assert.equal(templateRes.details.ok, true);
+  assert.equal(nextCfg.stickersOutput, false, 'stickersOutput never enters the template');
+  assert.match(templateRes.content[0].text, /stickersOutput/);
 });
 
 test("configSet scope=agent partial patch does not overwrite the agent's custom categories (P0-5)", async () => {

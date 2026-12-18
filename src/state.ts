@@ -4,7 +4,7 @@
  * Persona, memory and episodic data are handled by OpenClaw's SOUL.md / memory-core, not here.
  *
  * "Config-override" fields (sleepinessCfg / timezone / refreshMinutes /
- * emotionCategories / randomEvents / randomEventsEnabled / voiceOutput) default to
+ * emotionCategories / randomEvents / randomEventsEnabled / voiceOutput / stickersOutput) default to
  * not persisted (unset); they are only written after an agent explicitly overrides them via
  * config_set scope=agent, and on read resolveAgentState(state, config) falls back to global values.
  * The sanitize functions never throw and never mutate their input.
@@ -30,7 +30,7 @@ const DEFAULT_SLEEPINESS = 0;
  * fall back to global config on read. When config is given, a new agent inherits its template's
  * initial sleepiness (initialSleepiness) only — the emotion distribution always starts fully calm
  * (calm = 1, every other emotion 0); the agent's own schedule (scheduleItems) starts empty. Sleepiness
- * and emotions change through schedule targets/rates and reply drain, never via a model-reported rate.
+ * and emotions change only via instant deltas and half-life decay, never via a model-reported rate.
  */
 export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | null): AgentState {
   const now = Date.now();
@@ -80,6 +80,7 @@ export function sanitizeAgentState(raw: unknown): AgentState {
   const randomEvents = r.randomEvents !== undefined ? sanitizeEvents(r.randomEvents) : undefined;
   const randomEventsEnabled = typeof r.randomEventsEnabled === 'boolean' ? r.randomEventsEnabled : undefined;
   const voiceOutput = typeof r.voiceOutput === 'boolean' ? r.voiceOutput : undefined;
+  const stickersOutput = typeof r.stickersOutput === 'boolean' ? r.stickersOutput : undefined;
 
   const activeEffects: ActiveEffect[] = [];
   if (Array.isArray(r.activeEffects)) {
@@ -137,6 +138,7 @@ export function sanitizeAgentState(raw: unknown): AgentState {
   if (randomEvents !== undefined) out.randomEvents = randomEvents;
   if (randomEventsEnabled !== undefined) out.randomEventsEnabled = randomEventsEnabled;
   if (voiceOutput !== undefined) out.voiceOutput = voiceOutput;
+  if (stickersOutput !== undefined) out.stickersOutput = stickersOutput;
 
   return out;
 }
@@ -150,6 +152,7 @@ export interface ResolvedAgentState extends AgentState {
   randomEvents: RandomEvent[];
   randomEventsEnabled: boolean;
   voiceOutput: boolean;
+  stickersOutput: boolean;
 }
 
 /**
@@ -168,5 +171,6 @@ export function resolveAgentState(state: AgentState, config: ResolvedConfig): Re
     randomEvents: state.randomEvents ?? config.randomEvents,
     randomEventsEnabled: state.randomEventsEnabled ?? config.randomEventsEnabled,
     voiceOutput: state.voiceOutput ?? config.voiceOutput,
+    stickersOutput: state.stickersOutput ?? config.stickersOutput,
   };
 }

@@ -18,7 +18,6 @@ import {
 import { INJECTION_LIMITS, resolveConfig, type ResolvedConfig } from './config.js';
 import { applyMoodDeltas, displayShares, sharpenEmotions } from './mood-math.js';
 import { advanceEmotionState } from './advance.js';
-import { currentActivity } from './schedule.js';
 import { defaultAgentState, resolveAgentState } from './state.js';
 import type { AgentState } from './types.js';
 import type { AgentStateStore } from './state-store.js';
@@ -234,7 +233,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   const scheduleSet: AnyTool = {
     name: 'psyche_schedule_set',
     description:
-      "Manage routine entries (agent default; global = shared). date = one-off ≤1 year; weekday 1-7 = weekly; start>end crosses midnight. Each entry requires sleepinessRate (−1..1 per hour: negative → toward 0/awake, positive → toward 100/exhausted, 0 holds) applied while active. Active slots also pull emotionTargets (≤3, 0..1, total ≤1) over tauHours (0.1..720, default 2); untargeted emotions keep their half-life; outside slots sleepiness holds. Mood changes: psyche_feel.",
+      "Manage routine entries (agent default; global = shared). date = one-off ≤1 year; weekday 1-7 = weekly; start>end crosses midnight. Each entry requires sleepinessRate (−1..1 per hour: negative → toward 0/awake, positive → toward 100/exhausted, 0 holds) applied while active; outside slots sleepiness holds. voiceGain/stickerGain (0..2, default 1) scale the voice/sticker send quotas while active. Emotions are never set by the schedule: they change only via psyche_feel and half-life decay.",
     parameters: {
       type: 'object',
       properties: {
@@ -252,17 +251,9 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
               start: { type: 'string', description: 'HH:mm' },
               end: { type: 'string', description: 'HH:mm; start>end crosses midnight' },
               note: { type: 'string', description: 'Optional, ≤200 chars' },
-              emotionTargets: { type: 'object', description: '≤3 non-calm emotions → share 0..1, total ≤1; active-slot target', properties: {
-                joy: { type: 'number', minimum: 0, maximum: 1 },
-                sadness: { type: 'number', minimum: 0, maximum: 1 },
-                anger: { type: 'number', minimum: 0, maximum: 1 },
-                fear: { type: 'number', minimum: 0, maximum: 1 },
-                disgust: { type: 'number', minimum: 0, maximum: 1 },
-                surprise: { type: 'number', minimum: 0, maximum: 1 },
-                contempt: { type: 'number', minimum: 0, maximum: 1 },
-              }, additionalProperties: false },
               sleepinessRate: { type: 'number', minimum: -1, maximum: 1, description: 'Required signed rate /hour: negative → 0, positive → 100, 0 holds' },
-              tauHours: { type: 'number', minimum: 0.1, maximum: 720, description: 'Emotion target time constant in hours (default 2)' },
+              voiceGain: { type: 'number', minimum: 0, maximum: 2, description: 'Voice quota multiplier while active (0..2, default 1)' },
+              stickerGain: { type: 'number', minimum: 0, maximum: 2, description: 'Sticker quota multiplier while active (0..2, default 1)' },
             },
             required: ['title', 'start', 'end', 'sleepinessRate'],
           },
@@ -452,10 +443,9 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
               }
               // add keeps an explicit caller-supplied id; otherwise generates one before sanitize so the entry is retained.
               const wantedId = entry.id ?? crypto.randomUUID();
-              // Reject a duplicate id up front. sanitizeEvents only dedups WITHIN the array it is given,
-              // so pushing a second event with an existing id would leave a duplicate in `items`: this call
-              // would report success, but sanitizeAgentState on the next reload dedups by id (first wins) and
-              // silently drops the newly added event. Fail loudly instead, and point to update.
+              // Duplicate ids are rejected before sanitize. sanitizeEvents dedups only within the array
+              // it is given, so a second event with an existing id survives this write and is dropped on
+              // the next reload (first wins). This write reports the conflict and points to update.
               if (items.some((it) => it.id === wantedId)) {
                 problems.push(`Event id "${wantedId}" already exists; use action=update to modify it or omit id to auto-generate a new one`);
                 continue;
@@ -534,7 +524,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_set */
   const configSet: AnyTool = {
     name: 'psyche_config_set',
-    description: "Change settings. scope=agent (default) for this agent; scope=template for new-agent defaults. Patch keys: timezone, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, sleepiness (agent only), initialSleepiness (template only), voiceOutput (agent only). Use psyche_feel for mood, never for sleepiness; whitelist and injectionMode are user-managed in openclaw.json.",
+    description: "Change settings. scope=agent (default) for this agent; scope=template for new-agent defaults. Patch keys: timezone, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, sleepiness (agent only), initialSleepiness (template only), voiceOutput (agent only), stickersOutput (agent only). Use psyche_feel for mood, never for sleepiness; whitelist and injectionMode are user-managed in openclaw.json.",
     parameters: {
       type: 'object',
       properties: {
@@ -542,7 +532,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         patch: {
           type: 'object',
           additionalProperties: true,
-          description: 'Keys: timezone, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, sleepiness, initialSleepiness, voiceOutput; unknown keys reported',
+          description: 'Keys: timezone, refreshMinutes, randomEventsEnabled, randomEvents, emotions, sleepinessCfg, sleepiness, initialSleepiness, voiceOutput, stickersOutput; unknown keys reported',
         },
       },
       required: ['patch'],
@@ -556,7 +546,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           return fail('patch must be an object');
         }
         const scope = params.scope === 'template' ? 'template' : 'agent';
-        const allowed = ['timezone', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'initialSleepiness', 'sleepiness', 'voiceOutput'];
+        const allowed = ['timezone', 'refreshMinutes', 'randomEventsEnabled', 'randomEvents', 'emotions', 'sleepinessCfg', 'initialSleepiness', 'sleepiness', 'voiceOutput', 'stickersOutput'];
         const filtered: Record<string, unknown> = {};
         const ignored: string[] = [];
         for (const key of Object.keys(patch as Record<string, unknown>)) {
@@ -583,8 +573,8 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           if (templatePatch.sleepinessCfg && typeof templatePatch.sleepinessCfg === 'object' && !Array.isArray(templatePatch.sleepinessCfg)) {
             templatePatch.sleepinessCfg = mergeSleepinessCfgPatch(cfg.sleepinessCfg, templatePatch.sleepinessCfg);
           }
-          // Agent-only fields never enter the template (sleepiness=set current sleepiness now; voiceOutput=this agent's voice switch).
-          const agentOnly = ['sleepiness', 'voiceOutput'];
+          // Agent-only fields never enter the template (sleepiness=set current sleepiness now; voiceOutput/stickersOutput=this agent's switches).
+          const agentOnly = ['sleepiness', 'voiceOutput', 'stickersOutput'];
           const skipped = agentOnly.filter((k) => { const has = k in templatePatch; if (has) delete templatePatch[k]; return has; });
           const updated = Object.keys(filtered).filter((k) => !agentOnly.includes(k));
           // Skip the resolve+save entirely when every requested key is agent-only (nothing to write).
@@ -638,6 +628,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           }
           const templateOnlyNote = 'initialSleepiness' in filtered ? 'initialSleepiness only applies to scope=template; ignored' : '';
           if ('voiceOutput' in filtered) { st.voiceOutput = next.voiceOutput; changed.push('voiceOutput'); }
+          if ('stickersOutput' in filtered) { st.stickersOutput = next.stickersOutput; changed.push('stickersOutput'); }
           // Config edits leave emotions untouched, so updatedAt stays (see module note).
           return ok(`Updated this agent's config: ${changed.join(', ')}${ignored.length > 0 ? `; ignored unknown keys: ${ignored.join(', ')}` : ''}${templateOnlyNote !== '' ? `; ${templateOnlyNote}` : ''}`);
         });
@@ -650,7 +641,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
   /* ---------------------------- psyche_config_query */
   const configQuery: AnyTool = {
     name: 'psyche_config_query',
-    description: "Inspect current settings: mood state, sleepiness sources, schedule rates/targets, random events, voice and whitelist status.",
+    description: "Inspect current settings: mood state, sleepiness sources, schedule rates, random events, voice/sticker output and whitelist status.",
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_toolCallId, _params) {
       try {
@@ -660,10 +651,11 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         const st = resolveAgentState(agent.state, cfg);
         const lines = [
           `Timezone: ${st.timezone}; injection mode ${cfg.injectionMode} (${INJECTION_LIMITS[cfg.injectionMode]} chars, set in openclaw.json); time-label rounding ${st.refreshMinutes} min`,
-          `Emotion state: instant changes are reported by you via psyche_feel; schedule targets drift emotions within their time slot`,
+          `Emotion state: instant changes are reported by you via psyche_feel; the schedule never sets emotions — between changes each decays by its own half-life`,
           `Sleepiness: +${st.sleepinessCfg.drainPerReplyChar} per reply character; each slot's sleepinessRate drives it toward 100 (+)/0 (−) while active; psyche_feel never sets it`,
           `Random events: ${st.randomEventsEnabled ? 'on' : 'off'}, ${st.randomEvents.length} total`,
           `Voice output: ${st.voiceOutput ? 'on' : 'off'}`,
+          `Sticker output: ${st.stickersOutput ? 'on' : 'off'}`,
         ];
         const wl = cfg.allSessions ? 'all agents' : `${cfg.whitelist.length} agents`;
         lines.push(`Whitelist: ${wl} (the whitelist can only be edited in openclaw.json)`);
@@ -732,6 +724,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
             delete st.randomEvents;
             delete st.randomEventsEnabled;
             delete st.voiceOutput;
+            delete st.stickersOutput;
           }
           // Only the emotions scope resets updatedAt above; the other scopes leave it (see module note).
           await store.set(agentId, st);
@@ -786,14 +779,10 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           const now = Date.now();
           const cfg = getConfig();
           const resolved = resolveAgentState(st, cfg);
-          // Settle emotions to now under the current regime (schedule target or half-life) before
-          // applying the instant deltas, so no elapsed time is lost and the change is immediate.
-          const items = [...cfg.scheduleItems, ...st.scheduleItems];
-          const act = currentActivity(items, now, resolved.timezone);
-          const slot = act.kind === 'item' ? act.item : null;
+          // Settle emotions to now by half-life decay before applying the instant deltas, so no
+          // elapsed time is lost and the change is immediate.
           const settled = advanceEmotionState(
-            resolved.emotionCategories, st.emotions, slot?.emotionTargets ?? null, slot?.tauHours ?? 2,
-            st.updatedAt, now,
+            resolved.emotionCategories, st.emotions, st.updatedAt, now,
           );
           const result = applyMoodDeltas(settled, deltas, 3);
           // One-shot contrast update after the reported deltas, so the persisted state and every

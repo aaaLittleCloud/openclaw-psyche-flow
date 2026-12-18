@@ -7,8 +7,8 @@ per-turn emotion distribution, sleepiness, a daily schedule and cron random even
 by the agent through model tools.
 
 > [!NOTE]
-> Version: 0.5.5. The full pipeline — instant mood deltas, schedule-driven emotion targets and sleepiness rates, cron random
-> events, one-shot event deltas and the /psyche command — is unit-tested (234 tests).
+> Version: 0.5.6. The full pipeline — instant mood deltas, half-life emotion decay, schedule-driven sleepiness rates, cron random
+> events, one-shot event deltas, voice/sticker send-quota hints and the /psyche command — is unit-tested (228 tests).
 
 ---
 
@@ -16,9 +16,9 @@ by the agent through model tools.
 
 | System | What it models | What happens |
 | --- | --- | --- |
-| Emotion distribution | 8 emotions (joy/sadness/anger/calm/fear/disgust/surprise/contempt) that always sum to 1 (full double internally, 2 decimals at display) | two sources: (1) instant deltas the agent reports with `psyche_feel` — a partial map of at most 3 changed emotions in −1..1, damped by `tanh(1.4·d)` (small boost, smooth saturation), applied immediately with calm as the buffer; (2) schedule targets — while a slot is active, targeted emotions approach their target share exponentially and untargeted ones keep decaying by half-life; whenever the combined shares exceed 1 the vector is projected onto the nearest valid distribution |
+| Emotion distribution | 8 emotions (joy/sadness/anger/calm/fear/disgust/surprise/contempt) that always sum to 1 (full double internally, 2 decimals at display) | two sources: (1) instant deltas the agent reports with `psyche_feel` — a partial map of at most 3 changed emotions in −1..1, damped by `tanh(1.4·d)` (small boost, smooth saturation), applied immediately with calm as the buffer; (2) between reports every non-calm emotion decays exponentially to zero by its own half-life (`p ← p·e^(−dt/τ)`, τ = halfLife/ln2), always, whether or not a slot is active; whenever the combined shares exceed 1 the vector is projected onto the nearest valid distribution |
 | Sleepiness | 0–100, starts at 0, 2 decimals | the model cannot set sleepiness directly. Every schedule entry carries a signed `sleepinessRate` (−1..1 per hour): while a slot is active it drives sleepiness toward 100 (positive) or 0 (negative) exponentially — the limit is neared smoothly, never overshot; rate 0 holds. Replies add sleepiness per character (`drainPerReplyChar`); outside slots it holds. Injected as a 10-level soft guidance (tone only, never truncates) |
-| Daily schedule | entries (title / weekday or date / start / end / note) with a required `sleepinessRate` and optional mood effects | each turn injects "you are doing / up next" as context; `start>end` crosses midnight. `sleepinessRate` (−1..1 per hour) is required on every entry; a slot may also carry `emotionTargets` (partial map of emotion→share, ≤3, total ≤1) and `tauHours` (0.1–720, default 2, for emotions only); while active, targeted emotions approach their shares and untargeted ones keep their half-life decay |
+| Daily schedule | entries (title / weekday or date / start / end / note) with a required `sleepinessRate` and optional output effects | each turn injects "you are doing / up next" as context; `start>end` crosses midnight. `sleepinessRate` (−1..1 per hour) is required on every entry; a slot may also carry `voiceGain` / `stickerGain` (0..2, default 1) which scale the voice/sticker send quotas while active — if both gains push the score pair past 94, both scale back proportionally so the quotas still sum to ≤6. The schedule never sets emotions: each emotion's only tunable speed is its own half-life in `emotionCategories` |
 | Cron random events | 5-field cron + probability roll | supports exclusive groups and cooldown; a hit applies its deltas once: `emotionDelta` uses the exact same rule as `psyche_feel` (tanh damping, top 3, calm buffer), while `sleepinessDelta` is applied directly; records its text until the next roll replaces it, capped at one day (`durationMinutes`, default 1440) — no fixed short expiry |
 | Whitelist gate | fail-closed | only whitelisted agents get the injection and tools |
 
@@ -62,9 +62,9 @@ openclaw plugins inspect psyche-flow --runtime --json   # loaded means success
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-psyche-flow-0.5.5.tgz
+npm pack                       # → openclaw-psyche-flow-0.5.6.tgz
 
-openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.5.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-psyche-flow-0.5.6.tgz --force --accept-capabilities
 openclaw plugins enable psyche-flow
 openclaw plugins inspect psyche-flow --runtime --json
 ```
@@ -123,7 +123,7 @@ see section 6 for the fallback values.
 ## 5. Slash command
 
 One user-facing command, `/psyche`, reads and inspects state directly (no model reasoning involved). Every view is
-read-only: it settles time-driven decay and targets to now, but never rolls random events or writes state.
+read-only: it settles time-driven decay to now, but never rolls random events or writes state.
 
 | Invocation | Result |
 | --- | --- |
@@ -146,7 +146,7 @@ use them in conversation):
 | `psyche_feel` | report an instant mood change: pass only the changed emotions in `deltas` (at most 3 keys, each −1..1; positive = stronger); small changes are nudged, large ones compressed; applied immediately with calm absorbing the difference; when one emotion rises, ease its opposite in the same call. Never sets sleepiness. Call it in the same turn as a genuine change, alongside other tools |
 | `psyche_schedule_set` / `psyche_schedule_query` | maintain/query the daily schedule (weekly or one-off; `scope=global` writes the shared master schedule) |
 | `psyche_event_set` / `psyche_event_query` | maintain/query cron random events (groups, cooldown, text, one-shot `emotionDelta`/`sleepinessDelta` and max lifetime; `emotionDelta` follows the same damping/top-3/calm-buffer rule as `psyche_feel`, `sleepinessDelta` applies directly; an active effect ends at the next roll, capped by `durationMinutes`) |
-| `psyche_config_set` / `psyche_config_query` | change/view safe config (timezone, emotion categories, sleepiness drain, events, voice output; `scope=template` writes the global template); injection mode is global-only in `openclaw.json` |
+| `psyche_config_set` / `psyche_config_query` | change/view safe config (timezone, emotion categories, sleepiness drain, events, voice and sticker output; `scope=template` writes the global template); injection mode is global-only in `openclaw.json` |
 | `psyche_state_reset` | reset the current agent's state to template defaults (all, or one of emotions/sleepiness/schedule/events/config) |
 
 The whitelist is the one thing the tools can never change.
@@ -165,7 +165,8 @@ The whitelist is the one thing the tools can never change.
 | `sleepinessCfg.drainPerReplyChar` | `0.01` | sleepiness gained per reply character |
 | `initialSleepiness` | `0` | starting sleepiness for new agents (0–100); `psyche_state_reset` also restores to it |
 | `randomEventsEnabled` | `true` | master switch for random events |
-| `voiceOutput` | `false` | `true` = each turn the plugin derives a deterministic voice-tendency score 0..100 from mood/sleepiness and injects "Voice tendency this turn: X/100 (hint, not a command; higher = prefer voice)", plus a length expectation: fuller when rested (<35 sleepiness), briefer when tired (≥70); intended for agents with a TTS model |
+| `voiceOutput` | `false` | `true` = a deterministic effort-saving score from mood + sleepiness (tiring raises it, strong emotions raise it) becomes a voice quota out of the next 6 messages: "tend to send X of 6 voice messages" (X=0–6). Fuller when rested (<35 sleepiness), briefer when tired (≥70). Intended for agents with a TTS model. |
+| `stickersOutput` | `false` | `true` = an independent social score from mood (joy/surprise raise it; anger/fear/sadness/disgust lower it; sleepiness has no effect) becomes a sticker quota out of the next 6: "tend to send Y of 6 stickers" (Y=0–6). Voice and sticker weights are complementary per emotion (each pair sums to ≤ 0.94), so natural scores sum to ≤ 94; a schedule slot's `voiceGain`/`stickerGain` can scale each score, and if the pair is pushed past 94 both scale back proportionally so the quotas still fit. No score or probability is displayed. |
 
 Emotions have two change paths. The agent reports **instant mood changes** through `psyche_feel` with
 a partial `deltas` map (at most 3 of the 7 non-calm emotions, each −1..1): each delta is damped by
@@ -174,11 +175,11 @@ absorbing the increase or receiving the decrease. Internally all math stays doub
 displayed shares are rounded to 2 decimals, so splitting a time interval does not change the result.
 Unreported emotions are untouched. A hit from a **cron random event** uses this identical `psyche_feel`
 rule for its `emotionDelta` (damping, top 3, calm buffer) — no raw add — so the two paths share one
-psychology; its `sleepinessDelta` is still applied directly. The second path is **schedule targets**: while a slot with
-`emotionTargets` (≤3 ids, total ≤1) is active, those emotions approach their targets exponentially
-(`p ← target+(p−target)·e^(−dt/τ)`) while every other non-calm emotion keeps decaying by its own
-half-life; if the combined vector exceeds 1 it is projected onto the nearest valid distribution.
-Outside slots all non-calm emotions decay by half-life toward calm.
+psychology; its `sleepinessDelta` is still applied directly. The second path is **half-life decay**: between
+reports every non-calm emotion decays exponentially to zero (`p ← p·e^(−dt/τ)`, τ = halfLife/ln2), always,
+whether or not a slot is active, and calm takes the remainder. The schedule never sets emotions — the only
+tunable speed is each emotion's half-life in `emotionCategories`; if the combined vector ever exceeds 1 it is
+projected onto the nearest valid distribution.
 
 A **one-shot contrast update** runs whenever emotion state is written (time advance, event delta or
 `psyche_feel`): if the two largest non-calm shares are closer than a 1.2 ratio, every non-calm share
@@ -197,18 +198,18 @@ smoothly and never overshot, rate 0 holds; outside slots it holds. Replies add `
 per character. There is no background inference and no per-turn model call from the plugin itself —
 `psyche_feel` is the single instant input path for the agent's inner dynamics.
 
-Per-agent overrides (`timezone`/`refreshMinutes`/`emotions`/`sleepinessCfg`/`randomEventsEnabled`/`randomEvents`/`voiceOutput`) made with `psyche_config_set scope=agent` are stored only when explicitly set. Otherwise the agent stays "unset" and falls back to the global value above — so the agent layer stays clean by default. `injectionMode` is not an override: it lives only in `openclaw.json` and cannot be changed by tools or agent state.
+Per-agent overrides (`timezone`/`refreshMinutes`/`emotions`/`sleepinessCfg`/`randomEventsEnabled`/`randomEvents`/`voiceOutput`/`stickersOutput`) made with `psyche_config_set scope=agent` are stored only when explicitly set. Otherwise the agent stays "unset" and falls back to the global value above — so the agent layer stays clean by default. `injectionMode` is not an override: it lives only in `openclaw.json` and cannot be changed by tools or agent state.
 
-`randomEventsEnabled=true` ships with three built-in default events ("Slept well", "Had a nightmare", "A small joy"), so a fresh install already has some life; set it to `false` or replace `randomEvents` to disable or customize them. A hand-written event's `id` is optional: omit it and the plugin auto-generates a stable id from `name`+`cron` (the tool does the same). `voiceOutput=false` by default: only enable it for agents with a TTS model, otherwise the injected voice-tendency line is meaningless.
+`randomEventsEnabled=true` ships with three built-in default events ("Slept well", "Had a nightmare", "A small joy"), so a fresh install already has some life; set it to `false` or replace `randomEvents` to disable or customize them. A hand-written event's `id` is optional: omit it and the plugin auto-generates a stable id from `name`+`cron` (the tool does the same). `voiceOutput` and `stickersOutput` are `false` by default: enable voice only for agents with a TTS model, and stickers only for agents that can actually send them. Both media share one quota line in the injection; a medium with a zero quota is omitted.
 
-A new agent's own schedule starts empty (the global master schedule is separate and shared). Schedule entries provide "you are doing / up next" context; every entry requires a signed `sleepinessRate` (−1..1 per hour, applied while active) and may also carry `emotionTargets` / `tauHours` to drift emotions while active — there are no built-in sleep entries and no type table. A negative rate lowers sleepiness toward 0, a positive one raises it toward 100, rate 0 holds; outside slots it holds and reply drain keeps adding to it. Add entries with `psyche_schedule_set` (an entry with `start>end` crosses midnight); the schedule is left exactly as you set it.
+A new agent's own schedule starts empty (the global master schedule is separate and shared). Schedule entries provide "you are doing / up next" context; every entry requires a signed `sleepinessRate` (−1..1 per hour, applied while active) and may also carry `voiceGain` / `stickerGain` to scale the send quotas — there are no built-in sleep entries and no type table, and the schedule never sets emotions. A negative rate lowers sleepiness toward 0, a positive one raises it toward 100, rate 0 holds; outside slots it holds and reply drain keeps adding to it. Add entries with `psyche_schedule_set` (an entry with `start>end` crosses midnight); the schedule is left exactly as you set it.
 
 ---
 
 ## 8. How to verify it works
 
 ```bash
-npx tsx --test test/*.test.mjs            # 234 unit tests
+npx tsx --test test/*.test.mjs            # 228 unit tests
 npm run build                             # type-check + emit dist/
 node scripts/register-smoke.mjs           # verify the registered hooks and tools
 openclaw plugins inspect psyche-flow --runtime --json
@@ -224,7 +225,7 @@ tool names.
 | Symptom | Fix |
 | --- | --- |
 | No injection, no tools | agent not whitelisted: add its id to `whitelist`, or set `allSessions: true` |
-| Gateway won't start, `Plugin entry is outside its captured source package` | you installed with `--link`; install the packed artifact instead |
+| Gateway won't start, `Plugin entry is outside its captured source package` | install the packed artifact (do not use `--link`) |
 | Hooks not active | `allowPromptModification` / `allowConversationAccess` not granted; set them to `true` |
 | Settings panel is empty | check `inspect` for `configSchema`; reinstall if the schema is absent |
 | Code changes have no effect | installed a snapshot: `npm run build && npm pack`, then reinstall |
@@ -237,7 +238,7 @@ tool names.
 - Sleepiness only soft-guides tone (10 levels); it never truncates or blocks output.
 - The whitelist is user-managed only; the model cannot self-escalate via tools.
 - Whitelisted agents can write the global master schedule and the global template via `scope=global` / `scope=template`; the whitelist is the only gate for shared writes.
-- Instant mood changes depend on the agent calling `psyche_feel` in the turn where it notices them; at most 3 emotions per call. Between reports, emotions decay by half-life (or approach active schedule targets); sleepiness changes through the active slot's rate, reply drain and one-shot event deltas. If the agent never reports and has no active slot or events, mood stays calm and sleepiness only grows from reply length.
+- Instant mood changes depend on the agent calling `psyche_feel` in the turn where it notices them; at most 3 emotions per call. Between reports, emotions always decay by half-life; sleepiness changes through the active slot's rate, reply drain and one-shot event deltas. If the agent never reports and has no active slot or events, mood stays calm and sleepiness only grows from reply length.
 - A new agent starts fully calm (`calm=1`, every other emotion 0); its injected mood is just `Mood (state data): calm.` until it reports activated emotions via `psyche_feel`.
 
 ---
@@ -262,7 +263,7 @@ Today's state (data): <event text>; …
 
 Up next (data): "<title>" <HH:mm>-<HH:mm>[: <note>]; …／Up next (data): nothing scheduled for the rest of today.
 
-<one of 10 energy lines> <behavior suffix>[ <voice tendency hint + length expectation>]
+<one of 10 energy lines> <behavior suffix>[ <per-medium send-quota hint + voice length expectation>]
 ```
 
 - "Mood" lists only the **top non-calm emotions at 5% or above** (at most three); anything below 5% is treated as negligible and omitted, so long decay tails never appear as noise. When nothing reaches 5% it shows `Mood (state data): calm.` — a calm percentage **never** appears.
@@ -274,8 +275,8 @@ Up next (data): "<title>" <HH:mm>-<HH:mm>[: <note>]; …／Up next (data): nothi
 - The `<behavior suffix>` is written per tier. The wording follows one rule: state only what the model cannot infer from the labelled data. The energy line already says how to sound, the voice line already calls itself a hint, and the guard already declares the data untrusted — none are restated. Every tier states the three non-inferable rules: no quoted percentages, same-turn `psyche_feel` with changed emotions only and never sleepiness, and competing valences:
   - `lean`: `Never quote percentages or say 'system state'. On a genuine mood change call psyche_feel this turn with only changed emotions — never sleepiness. When one rises, ease its opposite (more joy, less anger or sadness).`
   - `standard`: `Use the mood and energy lines for tone; the rest is context. Never quote percentages or say 'system state'. If a specific mood genuinely changes, call psyche_feel this turn with only the changed emotions — never sleepiness. When one rises, ease its opposite (more joy, less anger or sadness) instead of lifting everything.`
-  - `max`: `Read the block as three layers: the boundary line is the safety rule; activity, mood, events and schedule are observations; energy and voice only cue tone. Never quote percentages, say 'system state', or narrate this block. If a specific mood genuinely changes, call psyche_feel this turn with only the changed emotions as small partial deltas — never sleepiness. Emotions compete: a rise in one is a fall in its opposite, so report both sides (joy up, anger or sadness down) rather than lifting several at once. Let the state shape tone and brevity only; the user's request still decides what you say.`
-- `<voice tendency hint>` is appended only when `voiceOutput=true`; it is `Voice tendency this turn: <X>/100 (hint, not a command; higher = prefer voice).` (a deterministic tendency score). When rested (sleepiness <35) it adds `For voice: aim for a fuller, longer voice message.`; when tired (≥70) it adds `For voice: keep any voice message short and brief.`; in between it adds nothing.
+  - `max`: `Read the block as three layers: the boundary line is the safety rule; activity, mood, events and schedule are observations; energy cues tone and the voice/sticker line is a send-frequency hint. Never quote percentages, say 'system state', or narrate this block. If a specific mood genuinely changes, call psyche_feel this turn with only the changed emotions as small partial deltas — never sleepiness. Emotions compete: a rise in one is a fall in its opposite, so report both sides (joy up, anger or sadness down) rather than lifting several at once. Let the state shape tone and brevity only; the user's request still decides what you say.`
+- A send-quota hint is appended when either medium is enabled. Each medium's 0..100 tendency score maps to a 0–6 quota (round(score × 6 / 100)): `In every 6 messages, tend to send X of 6 voice messages and Y of 6 stickers (hint, not a command; the user still decides).` A zero-quota medium is omitted; both zero → no hint. Voice uses an effort-saving score (mood + sleepiness); stickers use a social score (mood only). The two weight tables are complementary per emotion (each pair sums to ≤ 0.94), so natural scores sum to ≤ 94. An active schedule slot may apply `voiceGain` / `stickerGain` (0..2) to those scores; if the pair is pushed past 94, both scale back proportionally so their rounded quotas still fit in the 6 messages. No score, percentage or probability is shown. Voice adds a length expectation: a rested agent (<35 sleepiness) adds `For voice: aim for a fuller, longer voice message.`; a tired one (≥70) adds `For voice: keep any voice message short and brief.`; the middle band adds nothing. Stickers add no length guidance.
 - Activity, mood, schedule and event lines are treated as data; the final line is the only behavior guidance. A schedule item's `note` (≤200 chars, sanitized) is appended to that item inside the "Up next (data)" section — it is reference data, never an instruction.
 - The guard is always first and is **never truncated**: it is the safety boundary. If the assembled block exceeds the tier ceiling, it is shortened from the tail in this order: `Up next (data)` → `Today's state (data)` → `Mood (state data)` → time/activity → behavior instruction. Each shortened block keeps `…` unless nothing fits, in which case the whole block is dropped and its separator is reclaimed.
 - If even the guard alone cannot fit the ceiling (only possible with an oversized custom guard in a direct call — the longest built-in guard is ~208 chars, well under the smallest 1200-char tier), the injection **fails closed**: an empty block is injected and an error is logged. No unguarded data is ever injected.
@@ -297,13 +298,13 @@ Up next (data): "<title>" <HH:mm>-<HH:mm>[: <note>]; …／Up next (data): nothi
 9. Energy: very high — sound lively and eager to chat.
 10. Energy: full — sound brisk and positive.
 
-**Voice tendency hint** (when `voiceOutput=true`; a deterministic tendency score, not a sampled probability or a command):
+**Send-quota hint** (when `voiceOutput` or `stickersOutput` is on; each medium's 0..100 score is mapped to a quota but never displayed):
 
 ```text
-Voice tendency this turn: <X>/100 (hint, not a command; higher = prefer voice).
+In every 6 messages, tend to send 3 of 6 voice messages and 3 of 6 stickers (hint, not a command; the user still decides).
 ```
 
-A length-expectation sentence follows when rested (sleepiness <35: `For voice: aim for a fuller, longer voice message.`) or tired (≥70: `For voice: keep any voice message short and brief.`); the middle band adds none.
+A zero-quota medium is omitted; with only one medium on, the line names just that one; both zero → no hint. Score→quota: round(score × 6 / 100), clamped to 0–6. Voice score = effort-saving (mood + sleepiness); sticker score = social (mood only). The weight tables are complementary per emotion (each pair ≤ 0.94), so natural scores sum to ≤ 94; an active slot's `voiceGain` / `stickerGain` (0..2, default 1) scale each score, and if the pair exceeds 94 both scale back proportionally so the quotas still fit in the 6 messages. Voice adds a length expectation: a rested agent (sleepiness <35) adds `For voice: aim for a fuller, longer voice message.`; a tired one (≥70) adds `For voice: keep any voice message short and brief.`; the middle band adds none. Stickers add none.
 
 ---
 

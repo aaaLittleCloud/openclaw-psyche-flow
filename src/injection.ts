@@ -15,9 +15,9 @@ import { advanceEmotionState } from './advance.js';
 import { advanceSleepiness } from './energy.js';
 import { activeEvents } from './events.js';
 import { resolveAgentState } from './state.js';
-import { voiceProbability } from './voice.js';
+import { voiceProbability, stickerProbability, COMBINED_SCORE_CAP } from './voice.js';
 import {
-  SLEEPINESS_INSTRUCTIONS, BEHAVIOR_INSTRUCTIONS, DATA_GUARDS, LABELS, voiceHint,
+  SLEEPINESS_INSTRUCTIONS, BEHAVIOR_INSTRUCTIONS, DATA_GUARDS, LABELS, outputHint, outputQuota,
 } from './prompts.js';
 import type { AgentState } from './types.js';
 import { INJECTION_LIMITS, type ResolvedConfig } from './config.js';
@@ -107,8 +107,7 @@ export function renderInjection(
   const caNow = currentActivity(items, to, zone);
   const slot = caNow.kind === 'item' ? caNow.item : null;
   const grown = advanceEmotionState(
-    resolved.emotionCategories, state.emotions, slot?.emotionTargets ?? null, slot?.tauHours ?? 2,
-    state.updatedAt, to,
+    resolved.emotionCategories, state.emotions, state.updatedAt, to,
   );
   // Sleepiness is settled to `to` by the active slot's rate (mirroring advance.ts), else held. In
   // the live hook path advanceAgentState has already anchored sleepinessAt to now, so dt = 0 here
@@ -143,13 +142,24 @@ export function renderInjection(
     ? `${label.schedule} ${upToday.map((u) => formatItem(u.item)).join('; ')}`
     : `${label.schedule} nothing scheduled for the rest of today.`;
 
-  // When voiceOutput is on, append the voice tendency score as a hint (a deterministic score, not a sampled probability or command),
-  // including a length expectation that scales with tiredness.
-  const voiceText = resolved.voiceOutput
-    ? ` ${voiceHint(voiceProbability(grown, sleepiness), sleepiness)}`
-    : '';
+  // Voice and stickers use complementary scores (effort-saving vs social) from the settled state.
+  // An active slot's voiceGain/stickerGain (0..2, default 1) scales each score. When both media are
+  // on, the two scores must stay ≤ COMBINED_SCORE_CAP (94) so their rounded quotas sum to ≤ 6;
+  // if gains push the pair past it, scale both back proportionally (preserving their ratio).
+  // Each quota is how many of the next 6 messages should carry that medium. Both zero → no hint.
+  let voiceScore = voiceProbability(grown, sleepiness) * (slot?.voiceGain ?? 1);
+  let stickerScore = stickerProbability(grown) * (slot?.stickerGain ?? 1);
+  if (resolved.voiceOutput && resolved.stickersOutput && voiceScore + stickerScore > COMBINED_SCORE_CAP) {
+    const scale = COMBINED_SCORE_CAP / (voiceScore + stickerScore);
+    voiceScore *= scale;
+    stickerScore *= scale;
+  }
+  const voiceQuota = resolved.voiceOutput ? outputQuota(voiceScore) : 0;
+  const stickerQuota = resolved.stickersOutput ? outputQuota(stickerScore) : 0;
+  const hint = outputHint(voiceQuota, stickerQuota, sleepiness);
+  const outputText = hint !== '' ? ` ${hint}` : '';
 
-  const instructionText = `${sleepinessInstruction(sleepiness)} ${BEHAVIOR_INSTRUCTIONS[config.injectionMode]}${voiceText}`;
+  const instructionText = `${sleepinessInstruction(sleepiness)} ${BEHAVIOR_INSTRUCTIONS[config.injectionMode]}${outputText}`;
 
   return buildInjection({
     guardText: DATA_GUARDS[config.injectionMode],

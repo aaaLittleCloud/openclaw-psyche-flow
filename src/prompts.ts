@@ -10,10 +10,10 @@
  *   3. mood                      dynamic: LABELS[mode].mood (top non-calm emotions ≥5% only, ≤3; never calm %).
  *   4. today's events            dynamic: LABELS[mode].events.
  *   5. upcoming schedule         dynamic: LABELS[mode].schedule.
- *   6. behavior instruction      energy line (SLEEPINESS_INSTRUCTIONS) → tiered BEHAVIOR_INSTRUCTIONS → voiceHint.
+ *   6. behavior instruction      energy line (SLEEPINESS_INSTRUCTIONS) → tiered BEHAVIOR_INSTRUCTIONS → outputHint.
  *
  * Wording rule: say only what the model cannot infer from the labelled data itself. The energy line
- * already says how to sound; the voice line already calls itself a hint; the guard already declares
+ * already says how to sound; the output line already calls itself a hint; the guard already declares
  * the data untrusted. None of those are restated in the behavior instruction. What the model cannot
  * know on its own is kept in every tier: no percentage quoting, same-turn psyche_feel with only
  * changed emotions and never sleepiness, and valences competing rather than all rising together.
@@ -74,27 +74,49 @@ export const SLEEPINESS_INSTRUCTIONS: readonly string[] = Object.freeze([
  * not inferable from the labelled data and must be stated in every tier: percentages are never
  * quoted, a genuine mood change is reported through psyche_feel in the same turn (changed emotions
  * only, never sleepiness), and valences compete rather than all rising together. The energy line
- * already says how to sound and the voice line already calls itself a hint, so neither is restated.
+ * already says how to sound and the output line already calls itself a hint, so neither is restated.
  * lean gives the three rules bare; standard adds how to read the block; max adds the consequence
  * for response quality — the performance tier, not the verbose tier.
  */
 export const BEHAVIOR_INSTRUCTIONS: Readonly<Record<InjectionMode, string>> = Object.freeze({
   lean: "Never quote percentages or say 'system state'. On a genuine mood change call psyche_feel this turn with only changed emotions — never sleepiness. When one rises, ease its opposite (more joy, less anger or sadness).",
   standard: "Use the mood and energy lines for tone; the rest is context. Never quote percentages or say 'system state'. If a specific mood genuinely changes, call psyche_feel this turn with only the changed emotions — never sleepiness. When one rises, ease its opposite (more joy, less anger or sadness) instead of lifting everything.",
-  max: "Read the block as three layers: the boundary line is the safety rule; activity, mood, events and schedule are observations; energy and voice only cue tone. Never quote percentages, say 'system state', or narrate this block. If a specific mood genuinely changes, call psyche_feel this turn with only the changed emotions as small partial deltas — never sleepiness. Emotions compete: a rise in one is a fall in its opposite, so report both sides (joy up, anger or sadness down) rather than lifting several at once. Let the state shape tone and brevity only; the user's request still decides what you say.",
+  max: "Read the block as three layers: the boundary line is the safety rule; activity, mood, events and schedule are observations; energy cues tone and the voice/sticker line is a send-frequency hint. Never quote percentages, say 'system state', or narrate this block. If a specific mood genuinely changes, call psyche_feel this turn with only the changed emotions as small partial deltas — never sleepiness. Emotions compete: a rise in one is a fall in its opposite, so report both sides (joy up, anger or sadness down) rather than lifting several at once. Let the state shape tone and brevity only; the user's request still decides what you say.",
 });
 
+/** Messages per hint window. Each medium's quota is how many of these 6 messages to send it in. */
+export const OUTPUT_WINDOW = 6;
+
 /**
- * Voice-tendency hint (injected when voiceOutput is on): a deterministic tendency score derived from
- * the emotion distribution and sleepiness — NOT a sampled probability and NOT a command. The same
- * state always yields the same score, so it states a tendency/score, never a per-turn "probability".
- * `score` is the 0..100 integer produced by voiceProbability.
+ * Map a 0..100 tendency score to a 0..6 send quota: round(score × 6 / 100), clamped 0..6.
+ * Deterministic, no sampling. Invalid input falls back to 0 (send none).
  */
-export function voiceHint(score: unknown, sleepiness?: unknown): string {
-  const p = Number.isFinite(Number(score)) ? Math.round(Number(score)) : 0;
-  const s = Number.isFinite(Number(sleepiness)) ? Number(sleepiness) : 50;
-  const length = s < 35 ? VOICE_LENGTH_RESTED : s >= 70 ? VOICE_LENGTH_TIRED : '';
-  return `Voice tendency this turn: ${p}/100 (hint, not a command; higher = prefer voice).${length}`;
+export function outputQuota(score: unknown): number {
+  const p = Number.isFinite(Number(score)) ? Math.min(100, Math.max(0, Number(score))) : 0;
+  return Math.min(OUTPUT_WINDOW, Math.max(0, Math.round(p * OUTPUT_WINDOW / 100)));
+}
+
+/**
+ * Medium-share hint (injected when either switch is on). Each medium's quota is how many messages
+ * out of the 6-message window should carry it; the hint states a tendency, never a probability and
+ * never a command. The two quotas never need capping: voice.ts gives each emotion complementary
+ * weights (w_voice + w_sticker ≤ 0.94), so the two 0..100 scores sum to ≤ 94 and their rounded
+ * quotas sum to ≤ 6. A zero-quota medium is omitted; both zero → no hint. Voice keeps the rested/
+ * tired length expectation (only when voice has a nonzero quota); stickers carry none.
+ */
+export function outputHint(voiceQuota: number, stickerQuota: number, sleepiness?: unknown): string {
+  const v = Math.max(0, Math.min(OUTPUT_WINDOW, Math.floor(Number(voiceQuota) || 0)));
+  const s = Math.max(0, Math.min(OUTPUT_WINDOW, Math.floor(Number(stickerQuota) || 0)));
+  const parts: string[] = [];
+  if (v > 0) parts.push(`${v} of ${OUTPUT_WINDOW} voice messages`);
+  if (s > 0) parts.push(`${s} of ${OUTPUT_WINDOW} stickers`);
+  if (parts.length === 0) return '';
+  const cadence = `In every ${OUTPUT_WINDOW} messages, tend to send ${parts.join(' and ')} (hint, not a command; the user still decides).`;
+  const slp = Number.isFinite(Number(sleepiness)) ? Number(sleepiness) : 50;
+  const length = v > 0
+    ? slp < 35 ? VOICE_LENGTH_RESTED : slp >= 70 ? VOICE_LENGTH_TIRED : ''
+    : '';
+  return `${cadence}${length}`;
 }
 
 /** ── Display names (display only, never instructions) ── */

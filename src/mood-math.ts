@@ -1,14 +1,14 @@
 /**
- * openclaw-psyche-flow — mood math: instant deltas and schedule-driven exponential approach.
+ * openclaw-psyche-flow — mood math: instant deltas, half-life decay and near-tie sharpening.
  *
  * Mathematical contract:
  *  - The 8 shares form a probability vector: 7 non-calm shares live in the simplex {x ≥ 0, Σx ≤ 1}
  *    and calm is the remainder. normalizeShares projects onto that simplex by EUCLIDEAN projection,
- *    so an impossible input (e.g. targeted approach plus untargeted decay summing to 1.6) becomes the
- *    nearest valid distribution instead of breaking the total.
+ *    so an impossible input (e.g. deltas summing above 1) becomes the nearest valid distribution
+ *    instead of breaking the total.
  *  - All intermediate math is double precision. Rounding happens ONLY at the display boundary
- *    (displayShares / integer percents), never inside the approach recursion — otherwise the
- *    exponential semigroup identity approach(t1+t2) = approach(approach(t1), t2) is destroyed.
+ *    (displayShares / integer percents), never inside the decay chain — otherwise the exponential
+ *    semigroup identity decay(t1+t2) = decay(decay(t1), t2) is destroyed.
  *  - Instant delta damping is g(d) = tanh(1.4·d): odd, monotone, smooth, slope 1.4 at 0 (small
  *    changes get a small boost), saturating below 1 for |d| ≤ 1.
  */
@@ -191,72 +191,5 @@ export function sharpenEmotions(values: unknown): Record<string, number> {
   const out: Record<string, number> = { ...base };
   active.forEach((x, i) => { out[x.id] = sumBefore * (powered[i] / powerSum); });
   out.calm = clamp(1 - sumBefore, 0, 1);
-  return normalizeShares(out);
-}
-
-/**
- * Exponential approach of one share toward a target over dt hours:
- *   p ← target + (p − target)·exp(−dt/τ)
- * τ clamped to 0.1..720 hours. No intermediate rounding: splitting dt preserves the result.
- */
-export function approachShare(current: unknown, target: unknown, dtHours: unknown, tauHours: unknown): number {
-  const p = finiteNonNegative(current);
-  const t = finiteNonNegative(target);
-  const dt = Math.max(0, Number.isFinite(Number(dtHours)) ? Number(dtHours) : 0);
-  const tau = clamp(Number.isFinite(Number(tauHours)) ? Number(tauHours) : 2, 0.1, 720);
-  if (dt <= 0) return p;
-  return clamp(t + (p - t) * Math.exp(-dt / tau), 0, 1);
-}
-
-/** At most 3 valid non-calm target ids, in DELTA_IDS order — shared by approach and regime merge. */
-export function pickEmotionTargets(targets: unknown): string[] {
-  const raw = (targets && typeof targets === 'object' && !Array.isArray(targets))
-    ? targets as Record<string, unknown> : {};
-  return DELTA_IDS
-    .filter((id) => raw[id] !== undefined && raw[id] !== null && Number.isFinite(Number(raw[id])))
-    .slice(0, 3);
-}
-
-/**
- * Apply schedule emotion targets: targeted ids approach their target; untargeted ids hold.
- * calm = remainder, then the whole vector is projected onto the simplex. Full double precision.
- */
-export function approachEmotions(
-  values: unknown,
-  targets: unknown,
-  dtHours: unknown,
-  tauHours = 2,
-): Record<string, number> {
-  const base = normalizeShares(values);
-  const raw = (targets && typeof targets === 'object' && !Array.isArray(targets))
-    ? targets as Record<string, unknown> : {};
-  const picked = pickEmotionTargets(targets);
-  const out: Record<string, number> = { ...base };
-  const dt = Math.max(0, Number.isFinite(Number(dtHours)) ? Number(dtHours) : 0);
-  for (const id of picked) {
-    out[id] = approachShare(base[id] ?? 0, Number(raw[id]), dt, tauHours);
-  }
-  out.calm = clamp(1 - DELTA_IDS.reduce((s, id) => s + (out[id] ?? 0), 0), 0, 1);
-  return normalizeShares(out);
-}
-
-/**
- * Per-emotion regime merge: targeted ids take their approached value; every other non-calm id
- * takes its half-life-decayed value. Both inputs are full 8-key distributions. If the merged sum
- * exceeds 1, the nearest feasible distribution is chosen by simplex projection (calm = remainder).
- */
-export function mergeEmotionRegimes(
-  approached: unknown,
-  decayed: unknown,
-  targets: unknown,
-): Record<string, number> {
-  const app = normalizeShares(approached);
-  const dec = normalizeShares(decayed);
-  const picked = new Set(pickEmotionTargets(targets));
-  const out: Record<string, number> = { ...app };
-  for (const id of DELTA_IDS) {
-    if (!picked.has(id)) out[id] = dec[id] ?? 0;
-  }
-  out.calm = clamp(1 - DELTA_IDS.reduce((s, id) => s + (out[id] ?? 0), 0), 0, 1);
   return normalizeShares(out);
 }

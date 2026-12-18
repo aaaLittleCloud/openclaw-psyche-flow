@@ -1,85 +1,104 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { voiceProbability } from '../src/voice.ts';
-import { voiceHint } from '../src/prompts.ts';
-import { DEFAULT_EMOTIONS } from '../src/emotions.ts';
+import { voiceProbability, stickerProbability } from '../src/voice.ts';
+import { outputHint, outputQuota, OUTPUT_WINDOW } from '../src/prompts.ts';
+import { DEFAULT_EMOTIONS, EMOTION_IDS } from '../src/emotions.ts';
 
-test('voiceProbability: fully calm + awake (sleepiness 0) → linear weighting × multiplier floor 50', () => {
-  // fully calm: calm=1, rest 0 → score = calm weight 0.5
-  const score = 0.5;
-  assert.equal(voiceProbability(DEFAULT_EMOTIONS(), 0), Math.round(score * 50));
-  assert.equal(voiceProbability(DEFAULT_EMOTIONS(), 0), 25, 'fully calm and awake → 25%');
-  assert.equal(voiceProbability(DEFAULT_EMOTIONS(), 100), 50, 'fully calm but sleepiness 100 → 50%');
+const emotion = (id) => ({ calm: 0, joy: 0, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0, [id]: 1 });
+
+test('voiceProbability: effort-saving score from mood and sleepiness, 0..100 integer', () => {
+  assert.equal(voiceProbability(DEFAULT_EMOTIONS(), 0), 20, 'fully calm + awake → 20');
+  assert.equal(voiceProbability(DEFAULT_EMOTIONS(), 100), 40, 'fully calm + sleepy → 40');
+  assert.equal(voiceProbability(emotion('joy'), 0), 22);
+  assert.equal(voiceProbability(emotion('joy'), 100), 43);
+  assert.equal(voiceProbability(emotion('anger'), 100), 92, 'anger is the strongest voice pull');
+  assert.ok(voiceProbability(emotion('surprise'), 0) > voiceProbability(emotion('joy'), 0));
 });
 
-test('voiceProbability: very happy (joy=1) → 40% awake, 80% at sleepiness 100', () => {
-  const joy = { calm: 0, joy: 1, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
-  assert.equal(voiceProbability(joy, 0), 40);
-  assert.equal(voiceProbability(joy, 100), 80);
-});
-
-test('voiceProbability: very sad (sadness=1) → 35% awake, 70% at sleepiness 100', () => {
-  const sad = { calm: 0, joy: 0, sadness: 1, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
-  assert.equal(voiceProbability(sad, 0), 35);
-  assert.equal(voiceProbability(sad, 100), 70);
-});
-
-test('voiceProbability: very angry (anger=1, highest weight) → 50% awake, 100% at sleepiness 100', () => {
-  const anger = { calm: 0, joy: 0, sadness: 0, anger: 1, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
-  assert.equal(voiceProbability(anger, 0), 50);
-  assert.equal(voiceProbability(anger, 100), 100);
-});
-
-test('voiceProbability: sleepiness mapping — higher sleepiness gives higher percent (at most doubled)', () => {
+test('voiceProbability: sleepiness and mood both raise the score (at most doubled)', () => {
   const mk = (joy) => ({ calm: 1 - joy, joy, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0 });
   const e = mk(0.5);
   assert.ok(voiceProbability(e, 0) < voiceProbability(e, 50));
   assert.ok(voiceProbability(e, 50) < voiceProbability(e, 100));
-  // sleepiness 100 = 2× sleepiness 0 (mapping 50→100); joy=0.6, calm=0.4 → score=0.68, ×50=34, ×100=68
-  const e2 = mk(0.6);
-  assert.equal(voiceProbability(e2, 100), voiceProbability(e2, 0) * 2);
-});
-
-test('voiceProbability: monotonic — higher joy gives higher percent', () => {
-  const mk = (joy) => ({ calm: 1 - joy, joy, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0, contempt: 0 });
+  assert.equal(voiceProbability(e, 100), voiceProbability(e, 0) * 2);
   assert.ok(voiceProbability(mk(0.2), 50) < voiceProbability(mk(0.5), 50));
   assert.ok(voiceProbability(mk(0.5), 50) < voiceProbability(mk(0.9), 50));
 });
 
-test('voiceProbability: returns 0..100 integer, no overflow', () => {
-  const anger = { calm: 0, joy: 0, sadness: 0, anger: 1, fear: 0, disgust: 0, surprise: 0, contempt: 0 };
-  assert.equal(voiceProbability(anger, 100), 100);
-  // all emotions maxed (after normalization each is evenly split), won't exceed 100
+test('voiceProbability: returns 0..100 integer, invalid input does not throw', () => {
   const mixed = { calm: 0, joy: 1, sadness: 1, anger: 1, fear: 1, disgust: 1, surprise: 1, contempt: 1 };
-  const p = voiceProbability(mixed, 100);
-  assert.ok(Number.isInteger(p) && p >= 0 && p <= 100);
-});
-
-test('voiceProbability: invalid input does not throw, returns 0..100 integer', () => {
-  const a = voiceProbability(undefined, undefined);
-  const b = voiceProbability(null, NaN);
-  assert.ok(Number.isInteger(a) && a >= 0 && a <= 100);
-  assert.ok(Number.isInteger(b) && b >= 0 && b <= 100);
-});
-
-test('voiceHint: gives a deterministic tendency score, not a sampled probability or command, no emotion words', () => {
-  assert.match(voiceHint(60), /Voice tendency this turn: 60\/100/);
-  assert.match(voiceHint(0), /Voice tendency this turn: 0\/100/);
-  assert.match(voiceHint(100), /Voice tendency this turn: 100\/100/);
-  assert.match(voiceHint(NaN), /Voice tendency this turn: 0\/100/, 'invalid input falls back to 0');
-  assert.match(voiceHint(33.6), /Voice tendency this turn: 34\/100/, 'rounded');
-  for (const w of ['happy', 'sad', 'angry', 'fear', 'joy', 'please']) {
-    assert.doesNotMatch(voiceHint(50), new RegExp(w));
+  for (const v of [voiceProbability(mixed, 100), voiceProbability(undefined, undefined), voiceProbability(null, NaN)]) {
+    assert.ok(Number.isInteger(v) && v >= 0 && v <= 100);
   }
 });
 
-test('voiceHint: length expectation is fuller when rested, briefer when tired, none in between', () => {
-  const rested = voiceHint(60, 10);
-  const mid = voiceHint(60, 50);
-  const tired = voiceHint(60, 90);
-  assert.match(rested, /fuller, longer voice message/);
-  assert.match(tired, /keep any voice message short and brief/);
-  assert.doesNotMatch(mid, /fuller|short and brief/, 'middle band adds no length guidance');
-  assert.match(rested, /Voice tendency this turn: 60\/100/, 'score line always present');
-  assert.match(tired, /Voice tendency this turn: 60\/100/);
+test('stickerProbability: social — joy/surprise high, negative emotions low, no sleepiness term', () => {
+  assert.equal(stickerProbability(emotion('joy')), 51, 'pure joy → 51');
+  assert.equal(stickerProbability(emotion('surprise')), 49, 'pure surprise → 49');
+  assert.equal(stickerProbability(DEFAULT_EMOTIONS()), 30, 'fully calm → 30');
+  assert.equal(stickerProbability(emotion('anger')), 2);
+  assert.equal(stickerProbability(emotion('sadness')), 6);
+  assert.equal(stickerProbability(emotion('fear')), 4);
+  assert.ok(stickerProbability(emotion('joy')) > stickerProbability(emotion('surprise')));
+  assert.ok(stickerProbability(emotion('surprise')) > stickerProbability(DEFAULT_EMOTIONS()));
+  assert.ok(stickerProbability(DEFAULT_EMOTIONS()) > stickerProbability(emotion('anger')));
+  assert.equal(stickerProbability(emotion('joy')), stickerProbability(emotion('joy')), 'no sleepiness argument');
+});
+
+test('stickerProbability: returns 0..100 integer even on invalid input', () => {
+  for (const v of [stickerProbability(undefined), stickerProbability(null), stickerProbability(NaN)]) {
+    assert.ok(Number.isInteger(v) && v >= 0 && v <= 100);
+  }
+});
+
+test('complementary weights: voice + sticker score stays well below 100 for every emotion', () => {
+  // Per-emotion weight pairs sum to at most 0.94, so the two 0..100 scores plus rounding stay ≤ 95.
+  for (const id of EMOTION_IDS) {
+    for (const slp of [0, 50, 100]) {
+      assert.ok(voiceProbability(emotion(id), slp) + stickerProbability(emotion(id)) <= 95,
+        `${id} at sleepiness ${slp}: scores sum ≤ 95`);
+    }
+  }
+});
+
+test('outputQuota: round(score × 6 / 100), clamped 0..6, invalid input → 0', () => {
+  assert.equal(OUTPUT_WINDOW, 6);
+  assert.equal(outputQuota(0), 0);
+  assert.equal(outputQuota(8), 0);   // 0.48 → 0
+  assert.equal(outputQuota(9), 1);   // 0.54 → 1
+  assert.equal(outputQuota(50), 3);  // 3.00 → 3
+  assert.equal(outputQuota(100), 6); // 6.00 → 6
+  assert.equal(outputQuota(150), 6);
+  assert.equal(outputQuota(NaN), 0);
+});
+
+test('outputHint: quota phrasing, zero-quota medium omitted, both zero → empty', () => {
+  assert.equal(outputHint(0, 0), '');
+  assert.match(outputHint(3, 0), /^In every 6 messages, tend to send 3 of 6 voice messages \(hint, not a command; the user still decides\)\.$/);
+  assert.match(outputHint(0, 2), /^In every 6 messages, tend to send 2 of 6 stickers \(hint, not a command; the user still decides\)\.$/);
+  assert.match(outputHint(3, 2), /3 of 6 voice messages and 2 of 6 stickers/);
+  assert.doesNotMatch(outputHint(3, 2), /\d+\s*\/\s*100|tendency|probability/i);
+  for (const w of ['happy', 'sad', 'angry', 'fear', 'joy', 'please']) {
+    assert.doesNotMatch(outputHint(3, 2), new RegExp(w, 'i'));
+  }
+});
+
+test('outputHint: voice carries length guidance, stickers do not', () => {
+  assert.match(outputHint(3, 0, 10), /fuller, longer voice message/);
+  assert.match(outputHint(3, 0, 90), /keep any voice message short and brief/);
+  assert.doesNotMatch(outputHint(3, 0, 50), /fuller|short and brief/);
+  assert.doesNotMatch(outputHint(0, 2, 10), /voice|fuller|brief/i);
+});
+
+test('quota sum never exceeds the window — no compression needed', () => {
+  // Rounded quotas of two complementary scores: ≤ (95/100)·6 + 1 = 6.7 → integer ≤ 6.
+  for (const id of EMOTION_IDS) {
+    for (const slp of [0, 25, 50, 75, 100]) {
+      const v = outputQuota(voiceProbability(emotion(id), slp));
+      const s = outputQuota(stickerProbability(emotion(id)));
+      assert.ok(v + s <= OUTPUT_WINDOW, `${id} at sleepiness ${slp}: ${v}+${s} ≤ ${OUTPUT_WINDOW}`);
+    }
+  }
+  const dc = DEFAULT_EMOTIONS();
+  assert.equal(outputQuota(voiceProbability(dc, 0)) + outputQuota(stickerProbability(dc)), 3);
 });

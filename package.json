@@ -1,6 +1,6 @@
 {
   "name": "openclaw-psyche-flow",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "type": "module",
   "description": "Living inner state for OpenClaw agents: emotions, sleepiness, a daily schedule and cron events, injected each turn and driven by eight model tools.",
   "license": "MIT",
@@ -38,7 +38,7 @@
   "scripts": {
     "build": "node scripts/clean.mjs && tsc -p tsconfig.json",
     "prepack": "npm run build",
-    "test": "tsx --test --test-isolation=none test/*.test.mjs",
+    "test": "tsx --test test/*.test.mjs",
     "verify": "npm run build && npm test",
     "cli": "node scripts/cli-run.mjs"
   },

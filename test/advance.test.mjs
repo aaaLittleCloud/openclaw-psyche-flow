@@ -16,49 +16,33 @@ function baseState() {
   return s;
 }
 
-test('advanceAgentState: inside a schedule slot emotions approach their targets, outside they decay', () => {
+test('advanceAgentState: emotions decay by half-life even inside a schedule slot', () => {
+  // A slot carrying only sleepinessRate/gains must not freeze or redirect emotions.
   const slotCfg = resolveConfig({
     timezone: TZ,
     scheduleItems: [{
       id: 'work', title: 'Work', weekday: 2, start: '18:00', end: '19:00', note: '',
-      emotionTargets: { joy: 0.5 }, tauHours: 1,
+      sleepinessRate: 0,
     }],
   });
   const s = baseState();
+  s.emotions = normalizeEmotions({ joy: 0.6, sadness: 0.3, calm: 0.1 });
   const out = advanceAgentState(s, slotCfg, TUE_1803);
   assert.equal(out.updatedAt, TUE_1803);
   assert.equal(out.sleepinessAt, TUE_1803);
-  // joy approaches 0.5 from 0 over 1h with tau=1 → 0.5·(1−e^-1) ≈ 0.316
-  assert.ok(out.emotions.joy > 0.3 && out.emotions.joy < 0.5, 'joy should move toward 0.5');
-  assert.ok(Math.abs(Object.values(out.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-6);
-  // Outside any slot, non-targeted emotions decay by half-life (covered by the next test).
-});
-
-test('advanceAgentState: inside a slot, targeted emotion approaches target while untargeted still decays', () => {
-  const slotCfg = resolveConfig({
-    timezone: TZ,
-    scheduleItems: [{
-      id: 'work', title: 'Work', weekday: 2, start: '18:00', end: '19:00', note: '',
-      emotionTargets: { joy: 0.6 }, tauHours: 1,
-    }],
-  });
-  const s = baseState();
-  s.emotions = normalizeEmotions({ joy: 0.1, sadness: 0.5, calm: 0.4 });
-  const out = advanceAgentState(s, slotCfg, TUE_1803);
-  // joy: targeted, 0.1 → toward 0.6 over 1h with tau=1 → 0.1+(0.6-0.1)(1-e^-1) ≈ 0.416
-  assert.ok(out.emotions.joy > 0.35 && out.emotions.joy < 0.6, 'targeted joy moves toward target');
-  // sadness: untargeted, half-life 8h over 1h → 0.5·2^(-1/8) ≈ 0.458, must decay not freeze at 0.5
-  assert.ok(out.emotions.sadness < 0.5, 'untargeted sadness must keep decaying inside the slot');
-  assert.ok(out.emotions.sadness > 0.35, 'sadness decays by its own half-life, not to zero');
+  // joy half-life 1.5h over 1h → 0.6·2^(-1/1.5) ≈ 0.38; sadness half-life 8h → 0.3·2^(-1/8) ≈ 0.274.
+  assert.ok(out.emotions.joy < 0.6 && out.emotions.joy > 0.3, 'joy decays by its own half-life inside the slot');
+  assert.ok(out.emotions.sadness < 0.3 && out.emotions.sadness > 0.2, 'sadness decays by its own half-life inside the slot');
   assert.ok(Math.abs(Object.values(out.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-6);
 });
 
-test('advanceAgentState: without a schedule target, emotions decay over time (calm=remainder)', () => {
+test('advanceAgentState: every non-calm emotion decays toward zero, calm is the remainder', () => {
   const s = baseState();
   s.emotions = normalizeEmotions({ joy: 0.6, sadness: 0, anger: 0, calm: 0.2, fear: 0, disgust: 0, surprise: 0.1, contempt: 0.1 });
   const out = advanceAgentState(s, cfg, TUE_1803);
   assert.ok(out.emotions.joy < s.emotions.joy, 'joy should decay over time');
   assert.ok(out.emotions.surprise < s.emotions.surprise, 'surprise (shorter half-life) decays faster');
+  assert.ok(out.emotions.calm > s.emotions.calm, 'calm grows as non-calm emotions decay');
   assert.ok(Math.abs(Object.values(out.emotions).reduce((a, b) => a + b, 0) - 1) < 1e-6);
 });
 
@@ -86,7 +70,7 @@ test('advanceAgentState: sleepiness holds outside slots, follows schedule rate i
     timezone: TZ,
     scheduleItems: [{
       id: 'rest', title: 'Rest', weekday: 2, start: '18:00', end: '19:00', note: '',
-      sleepinessRate: -1, tauHours: 1,
+      sleepinessRate: -1,
     }],
   });
   const n = baseState();

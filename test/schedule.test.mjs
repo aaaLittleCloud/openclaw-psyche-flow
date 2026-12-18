@@ -291,21 +291,40 @@ test('formatScheduleText: entries carry no type label', () => {
   assert.equal(out, '[Today]\n- "Meeting" 18:30-19:00');
 });
 
-test('validateEntry: emotionTargets ≤3 and total ≤1', () => {
-  const entry = (emotionTargets) => ({ title: 'Mood', weekday: 2, start: '09:00', end: '10:00', sleepinessRate: RATE, emotionTargets });
-  const ok = validateEntry(entry({ joy: 0.5, anger: 0.5 }));
-  assert.equal(ok.ok, true);
-  assert.deepEqual(ok.entry.emotionTargets, { joy: 0.5, anger: 0.5 });
+test('validateEntry: legacy emotionTargets/tauHours are ignored, never persisted', () => {
+  const entry = {
+    title: 'Mood', weekday: 2, start: '09:00', end: '10:00', sleepinessRate: RATE,
+    emotionTargets: { joy: 0.5, anger: 0.5 }, tauHours: 2,
+  };
+  const ok = validateEntry(entry);
+  assert.equal(ok.ok, true, 'legacy fields must not invalidate an otherwise valid entry');
+  assert.equal('emotionTargets' in ok.entry, false, 'emotionTargets is dropped');
+  assert.equal('tauHours' in ok.entry, false, 'tauHours is dropped');
+});
 
-  const tooMany = validateEntry(entry({ joy: 0.1, sadness: 0.1, anger: 0.1, fear: 0.1 }));
-  assert.equal(tooMany.ok, false);
-  assert.match(tooMany.error, /at most 3 emotions/);
+test('validateEntry: voiceGain/stickerGain optional in 0..2, rounded to 2 decimals', () => {
+  const entry = (extra) => ({ title: 'Mood', weekday: 2, start: '09:00', end: '10:00', sleepinessRate: RATE, ...extra });
+  const plain = validateEntry(entry({}));
+  assert.equal(plain.ok, true);
+  assert.equal('voiceGain' in plain.entry, false, 'gains are absent unless set');
+  assert.equal('stickerGain' in plain.entry, false);
 
-  const tooBig = validateEntry(entry({ joy: 0.6, sadness: 0.5 }));
-  assert.equal(tooBig.ok, false);
-  assert.match(tooBig.error, /sum to at most 1/);
+  const set = validateEntry(entry({ voiceGain: 1.5, stickerGain: 0.2 }));
+  assert.equal(set.ok, true);
+  assert.equal(set.entry.voiceGain, 1.5);
+  assert.equal(set.entry.stickerGain, 0.2);
 
-  const badId = validateEntry(entry({ calm: 0.5 }));
-  assert.equal(badId.ok, false);
-  assert.match(badId.error, /non-calm id/);
+  const rounded = validateEntry(entry({ voiceGain: 1.234 }));
+  assert.equal(rounded.entry.voiceGain, 1.23);
+
+  for (const key of ['voiceGain', 'stickerGain']) {
+    const low = validateEntry(entry({ [key]: -0.1 }));
+    assert.equal(low.ok, false);
+    assert.match(low.error, new RegExp(`${key} must be in 0..2`));
+    const high = validateEntry(entry({ [key]: 2.1 }));
+    assert.equal(high.ok, false);
+    assert.match(high.error, new RegExp(`${key} must be in 0..2`));
+    const nan = validateEntry(entry({ [key]: 'x' }));
+    assert.equal(nan.ok, false);
+  }
 });
