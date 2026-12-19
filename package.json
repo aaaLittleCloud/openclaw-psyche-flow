@@ -1,8 +1,8 @@
 {
   "name": "openclaw-psyche-flow",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
-  "description": "Living inner state for OpenClaw agents: Plutchik emotions in logit space, two-process sleepiness, an independent friction scalar, a daily schedule and cron events, injected each turn and driven by eight model tools.",
+  "description": "Living inner state for OpenClaw agents: Plutchik emotions in logit space, two-process sleepiness, an independent friction scalar, a daily schedule, cron events and partner-specific relational style, injected each turn and driven by nine model tools.",
   "license": "MIT",
   "author": "aaaLittleCloud",
   "repository": {

@@ -1,5 +1,5 @@
 /**
- * PsycheFlow 4.0 — agent state factory + shape sanitization.
+ * Agent state factory + shape sanitization.
  *
  * The persisted shape is version 4: `core` is the scientific CoreState and
  * `bridge` holds the adapter runtime (phase + habituation). Legacy v2/v3 records

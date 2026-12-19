@@ -1,7 +1,7 @@
 /**
  * PsycheFlow bridge — the ONLY contract between the host world and the scientific core.
  *
- * The host may express itself in exactly five input forms. Everything else is
+ * The host may express itself in exactly seven input forms. Everything else is
  * rejected at this boundary. The adapter turns these into the core's single
  * vocabulary (CoreEvent[]); the core itself stays untouched and host-agnostic.
  *
@@ -10,14 +10,30 @@
  *    outperforms interval/retrospective sampling (Stone & Shiffman 1994).
  *  - RetrospectiveInput keeps ONLY peak/end: remembered affect ≈ (peak+end)/2
  *    and duration is neglected (Kahneman 2000 peak-end rule).
- *  - ZeitgeberInput splits phase (PRC; Khalsa 2003) from masking (Duffy 1996):
- *    they act on different channels and must not be conflated.
- *  - RegulationInput never enters core state: regulation changes behavioral /
- *    physiological inertia but not subjective-feeling inertia (Koval 2015).
- *  - No text->emotion inference: incremental emotion is near-unpredictable from
- *    message text (SemEval-2026 Task 2: r≈0.62 vs zero-baseline r≈0.615).
+ *  - ZeitgeberInput is an ENTRAINING cue only (light/exercise/meal/social). It
+ *    splits entrainment (phase shifting) from masking. Entrainment moves the
+ *    clock's phase via a PRC (Khalsa 2003); masking is the immediate, superposed
+ *    effect of an exogenous stimulus on the output and does NOT move the clock
+ *    (Aschoff 1960; Mrosovsky & Hattar 2003). Distinct channels.
+ *  - SleepStateInput carries the sleep-wake BEHAVIOURAL state, which is an output
+ *    of the circadian system, not an entraining cue. It selects the Process-S
+ *    mode; it must not masquerade as a zeitgeber (hence the separate kind).
+ *  - RegulationInput: reappraisal is antecedent-focused (Gross & John 2003) and
+ *    attenuates same-step affect impulses inside the core; suppression is
+ *    response-focused and only changes expression, never core state.
+ *  - Relation* inputs carry a partner-specific relational state (Fiske 1992
+ *    relation type; Brennan/Clark/Shaver 1998 anxiety x avoidance orientation;
+ *    Altman & Taylor 1973 disclosure depth). They are translated into the SAME
+ *    CoreEvent vocabulary — the core never learns a relationship exists. The
+ *    human literature is a design prior, not evidence about an AI's feelings.
+ *  - No text->emotion inference: this plugin never guesses affect from message
+ *    text. That is a product decision, not an empirical claim — no citation is
+ *    implied here, and the host supplies deltas only through explicit tools.
  */
 import type { EmotionId, CoreOutput } from '../core/index.js';
+import type { RelationalModel, RelationalEventType, RelationalState, RelationalExpression } from './relation.js';
+
+export type { RelationalModel, RelationalEventType, RelationalState, RelationalExpression };
 
 export type InputSource = 'self' | 'cron';
 
@@ -65,21 +81,36 @@ export interface RetrospectiveInput {
 export interface DoseInput {
   kind: 'dose';
   at: number;
-  /** Homeostatic pressure points; negative is ignored by the core (doses are non-negative). */
+  /** Signed homeostatic dose: positive adds pressure, negative relieves it toward the floor. */
   sleep?: number;
   /** Friction points. */
   friction?: number;
 }
 
-export type ZeitgeberType = 'light' | 'exercise' | 'meal' | 'social' | 'sleep' | 'wake';
+/**
+ * Entraining cues only. Sleep/wake are deliberately NOT here: they are an output
+ * of the circadian system (a behavioural state), not a stimulus that entrains it.
+ */
+export type ZeitgeberType = 'light' | 'exercise' | 'meal' | 'social';
 
-/** A circadian time cue. Phase effect and alerting (masking) effect are distinct. */
+/** A circadian entraining cue. Phase effect and alerting (masking) effect are distinct. */
 export interface ZeitgeberInput {
   kind: 'zeitgeber';
   at: number;
   type: ZeitgeberType;
   /** Cue strength, 0..1. */
   intensity: number;
+}
+
+/**
+ * Sleep-wake behavioural state — selects the Process-S mode (recovery via τs
+ * while asleep, pressure accumulation via τw while awake). Distinct from a
+ * zeitgeber because it does not phase-shift or mask the clock.
+ */
+export interface SleepStateInput {
+  kind: 'sleepState';
+  at: number;
+  mode: 'asleep' | 'awake';
 }
 
 /** One completed turn's output counts — the sole state-closing feedback channel. */
@@ -95,10 +126,56 @@ export interface OutputInput {
 
 export type RegulationStrategy = 'reappraisal' | 'suppression';
 
-/** Expression-layer regulation; changes rendering style, never core state. */
+/**
+ * Emotion regulation (Gross 1998/2002). `reappraisal` is antecedent-focused:
+ * strength 0..1 attenuation applied to this turn's affect impulses via the
+ * core's reappraisal gate. `suppression` is response-focused: expression only,
+ * never a core event. Both also set the rendering style.
+ */
 export interface RegulationInput {
   kind: 'regulation';
   strategy: RegulationStrategy;
+  /** Attenuation strength for reappraisal (0..1); ignored for suppression. */
+  strength?: number;
+}
+
+/**
+ * Declare or update a partner. The ECR-style orientation is per-partner:
+ * Bartholomew & Horowitz (1991) assess peer and family representations
+ * independently, so a single global "attachment type" would be a category error.
+ * Supplied fields replace; omitted fields are preserved.
+ */
+export interface RelationDefineInput {
+  kind: 'relationDefine';
+  partnerId: string;
+  label?: string;
+  /** Fiske (1992) model. If omitted, inferred from `label` or defaults to equality. */
+  model?: RelationalModel;
+  /** ECR anxiety normalized to 0..1. Omitted = unchanged. */
+  anxiety?: number;
+  /** ECR avoidance normalized to 0..1. Omitted = unchanged. */
+  avoidance?: number;
+}
+
+/** One explicit relational event; the model reports it, never infers it from text. */
+export interface RelationEventInput {
+  kind: 'relationEvent';
+  partnerId: string;
+  type: RelationalEventType;
+  /** 0..1, default 1. Strength of this relational cue. */
+  intensity?: number;
+}
+
+/** Make an already-defined partner the current conversation partner. */
+export interface RelationSelectInput {
+  kind: 'relationSelect';
+  partnerId: string;
+}
+
+/** Forget one partner entirely (including its relational history). */
+export interface RelationRemoveInput {
+  kind: 'relationRemove';
+  partnerId: string;
 }
 
 export type PsycheInput =
@@ -106,11 +183,16 @@ export type PsycheInput =
   | AffectInput
   | RetrospectiveInput
   | ZeitgeberInput
+  | SleepStateInput
   | DoseInput
   | OutputInput
-  | RegulationInput;
+  | RegulationInput
+  | RelationDefineInput
+  | RelationEventInput
+  | RelationSelectInput
+  | RelationRemoveInput;
 
-/** Per-emotion repetition bookkeeping for the habituation gate. */
+/** Per-emotion report-recency/count for the input de-duplication gate (I/O hygiene). */
 export interface HabituationRecord {
   at: number;
   count: number;
@@ -118,14 +200,21 @@ export interface HabituationRecord {
 
 /**
  * Extra host-side runtime the core does not own. Persisted beside CoreState so
- * circadian phase history and repetition sensitivity survive restarts.
+ * circadian phase history and report-repeat counts survive restarts.
  */
 export interface BridgeRuntimeState {
-  version: 1;
+  /** v3 adds a per-slot cue ledger so a daily entraining cue fires at most once a day. */
+  version: 3;
   /** Accumulated PRC phase shift in hours; added to the alerting peak each step. */
   phaseOffset: number;
-  /** Per-emotion recency/count for the habituation gate. */
+  /** Per-emotion recency/count for the input de-duplication gate (legacy field name). */
   habituation: Record<string, HabituationRecord>;
+  /** Partner-specific relational states, keyed by a sanitized partnerId. */
+  relations: Record<string, RelationalState>;
+  /** The partner this turn addresses, or null when none was declared. */
+  activePartnerId: string | null;
+  /** Last-fire timestamp per entraining slot (slot key → ms). */
+  cueAt: Record<string, number>;
 }
 
 /** Frozen per-turn snapshot handed to every renderer. Never re-stepped downstream. */
@@ -136,4 +225,6 @@ export interface BridgeOutput {
   displaySleepiness: number;
   /** Regulation strategy in force this turn, if any. */
   regulation: RegulationStrategy | null;
+  /** Expression-layer relational read-out; never a core state. */
+  relation: RelationalExpression | null;
 }

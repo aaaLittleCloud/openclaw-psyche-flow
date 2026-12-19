@@ -5,22 +5,27 @@
  * never mutates inputs, never throws. All host concepts are translated into
  * CoreEvent[] by the adapter written LAST; nothing here knows about OpenClaw.
  *
- * Two event classes, by scientific role:
+ * Three event classes, by scientific role:
  *   MODE   — parameters of the interval being advanced (sleepTarget, localHour).
  *            Applied BEFORE drift so the whole interval uses the right law.
- *   PULSE  — instantaneous impulses at `now` (affect, sleepDose, frictionDose,
- *            outputs). Applied AFTER drift. All affect pulses share ONE global cap.
+ *   GATE   — antecedent reappraisal: attenuates THIS step's affect impulses
+ *            before they are encoded (Gross 1998/2002). No state write of its own.
+ *   PULSE  — instantaneous impulses at `now` (affect, sleepDose, sleepRelief,
+ *            frictionDose, outputs). Applied AFTER drift. All affect pulses
+ *            share ONE global cap.
  *
  * Transition order:
  *   1. DRIFT  — semigroup-exact relax of fast/slow emotion phases toward a STATIC
  *               baseline, Process S toward S∞/S0, friction toward 0; mood drift
  *               follows the LINEAR decline reported by Jangraw 2023, bounded at −1.
- *   2. PULSES — each affect pulse damped independently (tanh), then wheel-coupled;
- *               homeostatic/friction doses add through saturating maps.
+ *   2. PULSES — the GATE scales raw impulses (reappraisal), then each pulse is
+ *               damped independently (tanh) and wheel-coupled; homeostatic/
+ *               friction doses add through saturating maps.
  *   3. OBSERVE— intensities = sigmoid(logit + drift·valence projection);
  *               coreAffect = intensity-weighted circumplex centroid, mean-centered;
- *               sleepiness = clamp(S − circadian alerting). Arousal uses the measured
- *               circumplex coordinate directly — no second V-shape term.
+ *               sleepiness = clamp(S − circadian alerting). Arousal uses each
+ *               emotion's conventional circumplex anchor directly — no second
+ *               V-shape term (that would double-count the anchor's arousal).
  *   4. CLOCKS — advance monotonically.
  *
  * The mood-drift state is deliberately kept OUT of the internal logits: it is a
@@ -94,15 +99,33 @@ interface Pulse {
 }
 
 /**
+ * Antecedent reappraisal factor for this step (Gross 1998/2002). Several
+ * reappraisal events in one batch compose as independent survival factors:
+ * (1−s1)(1−s2)…, so two half-strength reappraisals leave a quarter, not zero.
+ * No event → 1, i.e. the existing dynamics are byte-identical.
+ */
+function reappraisalFactor(events: CoreEvent[]): number {
+  let keep = 1;
+  for (const ev of events) {
+    if (ev && ev.kind === 'reappraisal') {
+      keep *= 1 - clamp(num(ev.strength, 0, 0, 1), 0, 1);
+    }
+  }
+  return clamp(keep, 0, 1);
+}
+
+/**
  * Flatten every affect-bearing event into INDEPENDENT damped pulses. Damping each
  * stimulus before summation is what makes pulses superposable: two half-strength
  * inputs must not fuse into one full-strength input (that would break even a
  * monotonic dose–response). The caller applies the global cap afterwards.
+ * `factor` is the antecedent reappraisal gate applied to raw magnitudes BEFORE
+ * damping, matching Gross's antecedent-focused definition.
  */
-function collectPulses(events: CoreEvent[], dampK: number): Pulse[] {
+function collectPulses(events: CoreEvent[], dampK: number, factor: number): Pulse[] {
   const pulses: Pulse[] = [];
   const push = (index: number, magnitude: unknown): void => {
-    const g = damped(num(magnitude, 0, -1, 1), dampK);
+    const g = damped(num(magnitude, 0, -1, 1) * factor, dampK);
     if (g !== 0) pulses.push({ id: EMOTION_IDS[index], index, g });
   };
   for (const ev of events) {
@@ -159,6 +182,13 @@ function addSleep(S: number, dose: number, cfg: CoreConfig): number {
   return clamp(saturate(S, dose, cfg.sleep.ceiling, cfg.sleep.ceiling - cfg.sleep.floor), cfg.sleep.floor, cfg.sleep.ceiling);
 }
 
+/** Symmetric saturating relief toward the floor (recovery from a negative delta). */
+function relieveSleep(S: number, dose: number, cfg: CoreConfig): number {
+  const span = cfg.sleep.ceiling - cfg.sleep.floor;
+  const x = cfg.sleep.floor + (S - cfg.sleep.floor) * Math.exp(-Math.max(0, dose) / span);
+  return clamp(x, cfg.sleep.floor, cfg.sleep.ceiling);
+}
+
 /** Saturating friction dose into [0,100]. */
 function addFriction(value: number, dose: number, cfg: CoreConfig): number {
   return clamp(saturate(value, dose, 100, cfg.friction.saturationScale), 0, 100);
@@ -185,6 +215,8 @@ function applyPulse(w: Work, ev: CoreEvent, cfg: CoreConfig): Work {
   switch (ev.kind) {
     case 'sleepDose':
       return { ...w, S: addSleep(w.S, Math.max(0, num(ev.points, 0, -1e6, 1e6)), cfg) };
+    case 'sleepRelief':
+      return { ...w, S: relieveSleep(w.S, num(ev.points, 0, -1e6, 1e6), cfg) };
     case 'frictionDose':
       return { ...w, friction: addFriction(w.friction, Math.max(0, num(ev.points, 0, -1e6, 1e6)), cfg) };
     case 'outputs': {
@@ -201,7 +233,7 @@ function applyPulse(w: Work, ev: CoreEvent, cfg: CoreConfig): Work {
 }
 
 /**
- * Circumplex origin: the unweighted mean of the measured affect positions.
+ * Circumplex origin: the unweighted mean of the conventional affect anchors.
  * Subtracting it makes "all emotions equally active" map to (0, 0), so the
  * reported core-affect is a centered centroid with no ad-hoc offsets.
  */
@@ -277,10 +309,12 @@ export function step(state: CoreState, now: number, cfg: CoreConfig, events: Cor
   w = { ...w, drift: linearDrift(w.drift, a.driftPerHour, drDt) };
 
   // 2. PULSES — one global affect cap; doses add through saturating maps.
-  w = applyAffect(w, collectPulses(list, a.dampK), cfg);
+  // Antecedent reappraisal attenuates this step's impulses before they are
+  // damped and coupled (Gross 1998/2002); no event → factor 1, unchanged.
+  w = applyAffect(w, collectPulses(list, a.dampK, reappraisalFactor(list)), cfg);
   for (const ev of list) {
     if (!ev || typeof ev !== 'object') continue;
-    if (ev.kind === 'sleepDose' || ev.kind === 'frictionDose' || ev.kind === 'outputs') {
+    if (ev.kind === 'sleepDose' || ev.kind === 'sleepRelief' || ev.kind === 'frictionDose' || ev.kind === 'outputs') {
       w = applyPulse(w, ev, cfg);
     }
   }

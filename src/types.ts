@@ -1,5 +1,5 @@
 /**
- * PsycheFlow 1.0 — shared domain types (no imports from stateful modules, so no cycles).
+ * Shared domain types (no imports from stateful modules, so no cycles).
  *
  * The persisted agent value at `agent:<agentId>` is `AgentState`. Dynamic state lives in `core`;
  * config overrides, schedule, events and idempotency records sit beside it. Every field has a sanitizer
@@ -14,7 +14,9 @@ export type { CoreState, BridgeRuntimeState };
 /** A one-shot mood delta from psyche_feel or a random event: −1..1 on any of the eight emotions. */
 export type EmotionDelta = Partial<Record<EmotionId, number>>;
 
-/** Schedule entry: weekday (1..7) or date, start/end HH:mm. Drives the homeostatic rate while active. */
+import type { ActivityKind } from './bridge/activity.js';
+
+/** Schedule entry: weekday (1..7) or date, start/end HH:mm. Declares WHAT the agent is doing. */
 export interface ScheduleItem {
   id: string;
   title: string;
@@ -23,8 +25,10 @@ export interface ScheduleItem {
   start: string;
   end: string;
   note: string;
-  /** Signed rate per hour: negative → recovery toward 0, positive → pressure toward 100, 0 holds. */
-  sleepinessRate: number;
+  /** Behaviourally observable activity type; the bridge maps it to the lawful core channels. */
+  kind: ActivityKind;
+  /** Cue strength / mental load of this activity in 0..1 (default 1). */
+  intensity?: number;
   /** Multiplier on the voice tendency score while active (0..2, default 1). */
   voiceGain?: number;
   /** Multiplier on the sticker tendency score while active (0..2, default 1). */

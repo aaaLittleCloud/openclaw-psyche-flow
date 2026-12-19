@@ -9,11 +9,12 @@ import {
   sanitizeState, initialState, coreConfigFor,
   type CoreState, type CoreConfig,
 } from '../core/index.js';
+import { sanitizeRelations, sanitizePartnerId } from './relation.js';
 import type { BridgeRuntimeState, HabituationRecord } from './types.js';
 
-/** Fresh bridge runtime: no phase history, no repetition history. */
+/** Fresh bridge runtime: no phase history, no repetition history, no partners, no cue ledger. */
 export function emptyBridgeRuntime(): BridgeRuntimeState {
-  return { version: 1, phaseOffset: 0, habituation: {} };
+  return { version: 3, phaseOffset: 0, habituation: {}, relations: {}, activePartnerId: null, cueAt: {} };
 }
 
 /** Sanitize a stored bridge runtime; total, never throws. */
@@ -34,10 +35,26 @@ export function sanitizeBridgeRuntime(raw: unknown): BridgeRuntimeState {
       }
     }
   }
+  // v1 records had no relational fields; they are migrated to empty ones here.
+  // There is exactly one migration path, same as the core's v2/v3 -> v4 path.
+  const relations = sanitizeRelations(r.relations, Date.now());
+  const activeCandidate = sanitizePartnerId(r.activePartnerId);
+  const activePartnerId = activeCandidate && relations[activeCandidate] ? activeCandidate : null;
+  const cueAt: Record<string, number> = {};
+  const rawCues = r.cueAt && typeof r.cueAt === 'object' && !Array.isArray(r.cueAt)
+    ? r.cueAt as Record<string, unknown> : {};
+  for (const [key, value] of Object.entries(rawCues)) {
+    const t = Number(value);
+    if (key === '' || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (Number.isFinite(t) && t >= 0) cueAt[key] = t;
+  }
   return {
-    version: 1,
+    version: 3,
     phaseOffset: Number.isFinite(phase) ? Math.max(-12, Math.min(12, phase)) : 0,
     habituation,
+    relations,
+    activePartnerId,
+    cueAt,
   };
 }
 

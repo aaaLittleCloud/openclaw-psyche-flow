@@ -4,13 +4,14 @@
  * Two structures from the quantitative literature, deliberately kept separate:
  *
  * 1. CORE AFFECT (Russell 1980/2003; Barrett & Russell 1998, JPSP 74(4):970).
- *    Every emotion has a measured position on the orthogonal valence × arousal
- *    plane. Valence and arousal are independent; Watson & Tellegen (1985) rotate
- *    the same plane 45° into PA/NA, which is why positive and negative affect can
- *    co-occur. Kuppens et al. reported a shallow V between valence and arousal
- *    with LARGE individual differences — but the eight measured positions below
- *    already encode their observed arousal, so adding a second V term would
- *    double-count it. No V term is applied here.
+ *    Valence and arousal are treated as an orthogonal plane; Watson & Tellegen
+ *    (1985) rotate the same plane 45° into PA/NA, which is why positive and
+ *    negative affect can co-occur. The eight positions below are CONVENTIONAL
+ *    prototype placements (🟡 rough literature consensus, 🔴 exact numbers):
+ *    where basic emotions sit on the circumplex is itself debated (Russell 2003;
+ *    Barrett 2006), so these are engineering anchors, not measured individual
+ *    data. They are used for read-out and projection consistently; no second
+ *    V-shape term is added, since each anchor already carries its arousal.
  *
  * 2. EMOTION RELATIONS (Plutchik's wheel). The eight primaries are 45° apart;
  *    opposites are 180° apart. A delta on emotion i spreads to emotion j by
@@ -42,12 +43,12 @@ export interface AffectPoint {
 }
 
 /**
- * Approximate circumplex placements normalized to the unit square.
- * Corrected against the earlier draft: trust is mildly POSITIVE in arousal (it
- * is not a sleepy state), anticipation has moderate rather than high arousal,
- * and joy sits in the high-arousal quadrant. Surprise is the most activating,
- * sadness the least. Values are rounded literature approximations, not fitted
- * individual data.
+ * Conventional circumplex placements on the unit square — engineering anchors
+ * (🟡 ordering, 🔴 numbers), NOT "measured" coordinates and not fitted data.
+ * Basic emotions have no unique location on Russell's plane (Russell 2003;
+ * Barrett 2006); these are a self-consistent choice used identically for the
+ * read-out centroid and the Russell→Plutchik projection. Surprise is the most
+ * activating, sadness the least; joy high-arousal/pleasant, trust mildly so.
  */
 export const AFFECT_POSITIONS: Readonly<Record<EmotionId, AffectPoint>> = Object.freeze({
   joy: { valence: 0.80, arousal: 0.55 },

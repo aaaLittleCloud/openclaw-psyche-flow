@@ -155,14 +155,25 @@ export interface CoreState {
 
 /** The ONLY input channel to the core. All host concepts map to one of these. */
 export type CoreEvent =
+  /**
+   * Antecedent attenuation gate (Gross 1998/2002: cognitive reappraisal is
+   * antecedent-focused — it changes the response BEFORE the emotion is
+   * generated). Scales every affect impulse in THIS step by (1 − strength),
+   * before damping. strength ∈ [0,1]; 0 = no change, 1 = full suppression.
+   * It never writes state directly, so without a same-step affect pulse it
+   * has no effect — a reappraisal with nothing to reappraise changes nothing.
+   */
+  | { kind: 'reappraisal'; strength: number }
   /** A damped emotional impulse on one emotion, magnitude in [-1,1]. */
   | { kind: 'affect'; emotion: EmotionId; magnitude: number }
   /** A set damped at once; the core damps each independently and couples them. */
   | { kind: 'affectSet'; deltas: Partial<Record<EmotionId, number>> }
   /** Absolute homeostatic target override (sleep / wake transition). */
   | { kind: 'sleepTarget'; mode: 'awake' | 'asleep' | 'hold' }
-  /** A one-shot pressure dose, e.g. a schedule sleepinessDelta. */
+  /** A one-shot pressure dose (positive → toward ceiling), e.g. a cron sleepinessDelta. */
   | { kind: 'sleepDose'; points: number }
+  /** A one-shot recovery dose toward the floor; the signed twin of sleepDose. */
+  | { kind: 'sleepRelief'; points: number }
   /** A completed turn's output counts → fatigue + friction doses. */
   | { kind: 'outputs'; counts: OutputCounts }
   /** A one-shot friction dose (event-driven). */

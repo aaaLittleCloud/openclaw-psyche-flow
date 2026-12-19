@@ -1,5 +1,5 @@
 /**
- * PsycheFlow 4.0 — global config + master schedule persistence.
+ * Global config + master schedule persistence.
  *
  * The template persists the RAw model fields (personality / dynamics / affect /
  * sleep / friction) extracted from the resolved core config, so tool edits survive

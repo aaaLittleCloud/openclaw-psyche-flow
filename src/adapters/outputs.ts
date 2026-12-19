@@ -1,5 +1,5 @@
 /**
- * PsycheFlow 1.0 — pluggable output adapters.
+ * Pluggable output adapters.
  *
  * An adapter is a named, independently testable function from a host message list to normalized
  * OutputCounts. The registry tries adapters in order and, per message, uses the first one that recognizes

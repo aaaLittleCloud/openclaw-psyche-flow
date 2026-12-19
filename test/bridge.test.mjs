@@ -2,15 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   projectToDeltas, retrospectiveToDeltas, affectMagnitude,
-  habituationFactor, applyHabituation,
+  repeatDiscountFactor,
   phaseDelta, maskingOf, adapt,
-  CBT_NADIR_HOUR, ZEITGEBER_WEIGHT, RETROSPECTIVE_WEIGHT, HABITUATION_RHO,
+  activityPlan, isCueOnset,
+  CBT_NADIR_HOUR, ZEITGEBER_WEIGHT, RETROSPECTIVE_WEIGHT, REPEAT_DISCOUNT_RHO,
   emptyBridgeRuntime, sanitizeBridgeRuntime, toCoreState, initialCoreState,
   toCoreConfig, advance,
 } from '../src/bridge/index.ts';
 import { coreConfigFor, EMOTION_IDS } from '../src/core/index.ts';
 
 const cfg = coreConfigFor('balanced');
+const DAY_MS = 86_400_000;
 
 /* ------------------------------------------------ GATE 1: normalization */
 test('affectMagnitude is bounded and center -> 0', () => {
@@ -44,26 +46,32 @@ test('retrospective keeps only peak-end mean, down-weighted, duration ignored', 
   assert.ok(Math.abs(RETROSPECTIVE_WEIGHT - 0.5) < 1e-9);
 });
 
-/* ------------------------------------------------ GATE 2: habituation */
-test('habituation factor decays by rho^(n-1)', () => {
-  assert.equal(habituationFactor(1), 1);
-  assert.ok(Math.abs(habituationFactor(2) - HABITUATION_RHO) < 1e-9);
-  assert.ok(habituationFactor(3) < habituationFactor(2));
+/* ------------------------------------------------ GATE 2: repeat-report de-duplication */
+test('repeat discount decays by rho^(n-1)', () => {
+  assert.equal(repeatDiscountFactor(1), 1);
+  assert.ok(Math.abs(repeatDiscountFactor(2) - REPEAT_DISCOUNT_RHO) < 1e-9);
+  assert.ok(repeatDiscountFactor(3) < repeatDiscountFactor(2));
 });
 
-test('varied turn is exempt from habituation', () => {
+function joyDeltaOf(events, fallback) {
+  const set = events.find((e) => e.kind === 'affectSet' && e.deltas && e.deltas.joy !== undefined);
+  return set ? set.deltas.joy : fallback;
+}
+
+test('adapt: a varied turn is exempt from de-duplication', () => {
   const records = { joy: { at: 0, count: 5 } };
-  const single = applyHabituation({ joy: 1 }, records, 1000);
-  const varied = applyHabituation({ joy: 1, trust: 1 }, records, 1000);
-  assert.ok(single.deltas.joy < varied.deltas.joy, 'single emotion is damped, varied is not');
-  assert.equal(varied.deltas.joy, 1);
+  const ctx = { now: 1000, localHour: 12 };
+  const single = adapt([{ kind: 'affectDelta', at: 1000, deltas: { joy: 1 }, source: 'self' }], { ...emptyBridgeRuntime(), habituation: records }, ctx);
+  const varied = adapt([{ kind: 'affectDelta', at: 1000, deltas: { joy: 1, trust: 1 }, source: 'self' }], { ...emptyBridgeRuntime(), habituation: records }, ctx);
+  assert.ok(joyDeltaOf(single.events, 0) < joyDeltaOf(varied.events, 0), 'single emotion is damped, varied is not');
+  assert.equal(joyDeltaOf(varied.events, 0), 1);
 });
 
-test('habituation window resets after expiry', () => {
-  const records = { joy: { at: 0, count: 9 } };
-  const late = applyHabituation({ joy: 1 }, records, 3 * 60 * 60 * 1000 + 1);
-  assert.equal(late.deltas.joy, 1);
-  assert.equal(late.records.joy.count, 1);
+test('adapt: de-duplication window resets after expiry', () => {
+  const runtime = { ...emptyBridgeRuntime(), habituation: { joy: { at: 0, count: 9 } } };
+  const late = adapt([{ kind: 'affectDelta', at: 3 * 60 * 60 * 1000 + 1, deltas: { joy: 1 }, source: 'self' }], runtime, { now: 3 * 60 * 60 * 1000 + 1, localHour: 12 });
+  assert.equal(joyDeltaOf(late.events, 0), 1);
+  assert.equal(late.runtime.habituation.joy.count, 1);
 });
 
 /* ------------------------------------------------ GATE 3: time dual channel */
@@ -73,14 +81,25 @@ test('PRC: before nadir delays (+), after advances (-), light > social', () => {
   assert.ok(before > 0, 'before nadir -> positive delay');
   assert.ok(after < 0, 'after nadir -> negative advance');
   assert.ok(phaseDelta('light', 1, 2) > phaseDelta('social', 1, 2));
-  assert.equal(phaseDelta('sleep', 1, 2), 0, 'sleep/wake carry no PRC');
 });
 
-test('masking is display-only negative correction, light strongest, sleep/wake zero', () => {
+test('PRC reference is endogenous: a phase shift moves the nadir with the clock', () => {
+  // At wall-clock 08:00 the unshifted clock is after nadir → advance (−).
+  const hour = CBT_NADIR_HOUR + 3;
+  const unshifted = phaseDelta('light', 1, hour, 0);
+  assert.ok(unshifted < 0, 'after the unshifted nadir → advance');
+  // A +6h phase delay puts the endogenous nadir at 11:00, so 08:00 is now
+  // BEFORE it → delay (+). A fixed 05:00 reference would wrongly still advance.
+  const shifted = phaseDelta('light', 1, hour, 6);
+  assert.ok(shifted > 0, 'after shifting the clock, the same cue delays instead');
+  // At the shifted nadir itself the effect is exactly zero.
+  assert.equal(phaseDelta('light', 1, CBT_NADIR_HOUR + 6, 6), 0);
+});
+
+test('masking is display-only negative correction, light strongest, social zero', () => {
   assert.ok(maskingOf('light', 1) < 0);
   assert.ok(maskingOf('light', 1) < maskingOf('meal', 1));
-  assert.equal(maskingOf('sleep', 1), 0);
-  assert.equal(maskingOf('wake', 1), 0);
+  assert.equal(maskingOf('social', 1), 0);
 });
 
 /* ------------------------------------------------ runtime sanitize */
@@ -102,10 +121,11 @@ test('adapt: affect input produces one affectSet event', () => {
   assert.equal(r.masking, 0);
 });
 
-test('adapt: sleep zeitgeber -> sleepTarget mode event', () => {
-  const r = adapt([{ kind: 'zeitgeber', at: 0, type: 'sleep', intensity: 1 }], emptyBridgeRuntime(), { now: 0, localHour: 22 });
+test('adapt: sleepState -> sleepTarget mode event, no phase/masking', () => {
+  const r = adapt([{ kind: 'sleepState', at: 0, mode: 'asleep' }], emptyBridgeRuntime(), { now: 0, localHour: 22 });
   assert.ok(r.events.some((e) => e.kind === 'sleepTarget' && e.mode === 'asleep'));
-  assert.equal(r.runtime.phaseOffset, 0);
+  assert.equal(r.runtime.phaseOffset, 0, 'sleep is not an entraining cue');
+  assert.equal(r.masking, 0, 'sleep is not a masking stimulus');
 });
 
 test('adapt: light zeitgeber accumulates phase and masking but emits no affect', () => {
@@ -115,20 +135,24 @@ test('adapt: light zeitgeber accumulates phase and masking but emits no affect',
   assert.ok(r.events.every((e) => e.kind !== 'affectSet'));
 });
 
-test('adapt: regulation never becomes a core event', () => {
-  const r = adapt([{ kind: 'regulation', strategy: 'suppression' }], emptyBridgeRuntime(), { now: 0, localHour: 12 });
-  assert.equal(r.events.length, 0);
-  assert.equal(r.regulation, 'suppression');
+test('adapt: suppression is expression-only; reappraisal emits a core gate', () => {
+  const sup = adapt([{ kind: 'regulation', strategy: 'suppression' }], emptyBridgeRuntime(), { now: 0, localHour: 12 });
+  assert.equal(sup.events.length, 0, 'response-focused suppression never enters the core');
+  assert.equal(sup.regulation, 'suppression');
+
+  const reap = adapt([{ kind: 'regulation', strategy: 'reappraisal', strength: 0.4 }], emptyBridgeRuntime(), { now: 0, localHour: 12 });
+  assert.ok(reap.events.some((e) => e.kind === 'reappraisal' && Math.abs(e.strength - 0.4) < 1e-9), 'antecedent reappraisal becomes a core gate');
+  assert.equal(reap.regulation, 'reappraisal');
 });
 
-test('adapt: dose becomes sleepDose/frictionDose, negative ignored', () => {
+test('adapt: dose becomes sleepDose/frictionDose, negative becomes sleepRelief', () => {
   const r = adapt([
     { kind: 'dose', at: 0, sleep: 5, friction: 2 },
     { kind: 'dose', at: 0, sleep: -3 },
   ], emptyBridgeRuntime(), { now: 0, localHour: 12 });
   assert.ok(r.events.some((e) => e.kind === 'sleepDose' && e.points === 5));
+  assert.ok(r.events.some((e) => e.kind === 'sleepRelief' && e.points === 3));
   assert.ok(r.events.some((e) => e.kind === 'frictionDose' && e.points === 2));
-  assert.equal(r.events.filter((e) => e.kind === 'sleepDose').length, 1, 'negative dose dropped');
 });
 
 test('adapt: output becomes one outputs event', () => {
@@ -152,6 +176,79 @@ test('facade.advance runs once: masking changes display only, not S', () => {
   assert.ok(Object.isFrozen(lit.output));
 });
 
+test('activityPlan: observable activity maps to lawful channels, rest never reverses S', () => {
+  const sleep = activityPlan('sleep', 1);
+  assert.equal(sleep.sleepMode, 'asleep');
+  assert.equal(sleep.zeitgeber, null);
+
+  const work = activityPlan('work', 1);
+  assert.equal(work.sleepMode, null);
+  assert.ok(work.tauWakeFactor < 1, 'work shortens tauWake -> faster rise');
+
+  const rest = activityPlan('rest', 1);
+  assert.equal(rest.sleepMode, null);
+  assert.ok(rest.tauWakeFactor > 1, 'rest lengthens tauWake -> slower rise');
+  assert.ok(rest.tauWakeFactor > 0, 'factor stays positive: awake S never reverses');
+
+  assert.equal(activityPlan('meal', 1).zeitgeber, 'meal');
+  assert.equal(activityPlan('social', 1).zeitgeber, 'social');
+  assert.equal(activityPlan('exercise', 1).zeitgeber, 'exercise');
+  assert.equal(activityPlan('light', 1).zeitgeber, 'light');
+  assert.equal(activityPlan('screen', 1).zeitgeber, null);
+  assert.equal(activityPlan('work', 0).tauWakeFactor, 1, 'zero intensity = baseline');
+  assert.equal(isCueOnset('12:00', 12.2), true);
+  assert.equal(isCueOnset('12:00', 14), false, 'cue fires only at onset');
+});
+
+test('facade.advance: awake activity modulates ONE drift law, never an additive dose', () => {
+  const t0 = 0;
+  const H = 3_600_000;
+  const core = { ...initialCoreState(cfg, t0), S: 40 };
+  const base = { core, runtime: emptyBridgeRuntime(), config: cfg, now: t0 + 3 * H, localHour: 12 };
+  const idle = advance(base);
+  const busy = advance({ ...base, plan: activityPlan('work', 1) });
+  const calm = advance({ ...base, plan: activityPlan('rest', 1) });
+  const asleep = advance({ ...base, plan: activityPlan('sleep', 1) });
+  assert.ok(busy.core.S > idle.core.S, 'work raises S faster via shorter tauWake');
+  assert.ok(calm.core.S < idle.core.S, 'rest raises S slower via longer tauWake');
+  assert.ok(calm.core.S > core.S, 'awake S ALWAYS rises, even during rest');
+  assert.ok(asleep.core.S < core.S, 'only sleep recovers S');
+  assert.ok(busy.core.S <= cfg.sleep.ceiling && calm.core.S <= cfg.sleep.ceiling);
+  assert.equal(Object.keys(core).includes('activityRate'), false);
+});
+
+test('facade.advance: sleep kind selects mode without any title text', () => {
+  const t0 = 0;
+  const H = 3_600_000;
+  const core = { ...initialCoreState(cfg, t0), S: 80 };
+  const s = advance({
+    core, runtime: emptyBridgeRuntime(), config: cfg, now: t0 + 2 * H, localHour: 23,
+    plan: activityPlan('sleep', 1),
+  });
+  assert.ok(s.core.S < core.S, 'sleep recovers S from the declared kind alone');
+});
+
+test('facade.advance: an entraining cue fires once per slot per day', () => {
+  const t0 = 0;
+  const H = 3_600_000;
+  const base = {
+    core: initialCoreState(cfg, t0), runtime: emptyBridgeRuntime(), config: cfg,
+    localHour: 2, plan: activityPlan('light', 1), cueOnset: true, cueKey: 'morning-light',
+  };
+  const first = advance({ ...base, now: t0 });
+  assert.ok(Math.abs(first.runtime.phaseOffset) > 0, 'first onset shifts phase');
+  assert.equal(first.runtime.cueAt['morning-light'], t0, 'cue recorded in ledger');
+  // Same slot, later turn in the onset window: ledger blocks a second PRC.
+  const second = advance({ ...base, now: t0 + 20 * 60_000, runtime: first.runtime });
+  assert.equal(second.runtime.phaseOffset, first.runtime.phaseOffset, 'no double phase shift');
+  // A different day re-arms the same cue.
+  const nextDay = advance({ ...base, now: t0 + DAY_MS, runtime: second.runtime });
+  assert.ok(Math.abs(nextDay.runtime.phaseOffset) > Math.abs(first.runtime.phaseOffset), 'next day cue fires again');
+  // No slot id -> no ledger -> cue cannot be distinguished, so it is skipped.
+  const skipped = advance({ ...base, now: t0, cueKey: undefined });
+  assert.equal(skipped.runtime.phaseOffset, 0, 'cue without a stable key is skipped');
+});
+
 test('facade.advance: phase shift moves alerting peak on a copy, config unchanged', () => {
   const t0 = 0;
   const core = initialCoreState(cfg, t0);
@@ -165,6 +262,26 @@ test('facade.advance: phase shift moves alerting peak on a copy, config unchange
   assert.equal(cfg.sleep.alertPeakHour, basePeak, 'input config never mutated');
 });
 
+test('facade.advance: sleep slot suppresses sleepRelief so τs owns recovery', () => {
+  const t0 = 0;
+  // Start with elevated S so relief has room to act.
+  const core = { ...initialCoreState(cfg, t0), S: 80 };
+  const base = { core, runtime: emptyBridgeRuntime(), config: cfg, now: t0, localHour: 22 };
+  const awake = advance({ ...base, inputs: [{ kind: 'dose', at: t0, sleep: -30 }] });
+  const asleep = advance({ ...base, inputs: [
+    { kind: 'sleepState', at: t0, mode: 'asleep' },
+    { kind: 'dose', at: t0, sleep: -30 },
+  ] });
+  // Awake: the negative dose relieves S; asleep: it is dropped, so S stays higher.
+  assert.ok(asleep.core.S > awake.core.S, 'sleepRelief must not double-count τs recovery');
+  // A positive pressure pulse is still allowed during sleep.
+  const disturbed = advance({ ...base, inputs: [
+    { kind: 'sleepState', at: t0, mode: 'asleep' },
+    { kind: 'dose', at: t0, sleep: 10 },
+  ] });
+  assert.ok(disturbed.core.S >= asleep.core.S - 1e-9, 'positive pressure still applies while asleep');
+});
+
 test('facade.advance: one affect input changes intensities', () => {
   const t0 = 0;
   const core = initialCoreState(cfg, t0);
@@ -176,6 +293,14 @@ test('facade.advance: one affect input changes intensities', () => {
   });
   assert.ok(after.output.core.intensities.joy > before.output.core.intensities.joy);
   assert.ok(after.output.core.applied >= 1);
+});
+
+test('facade.advance forwards localHour so circadian sleepiness varies', () => {
+  const t0 = 0;
+  const core = { ...initialCoreState(cfg, t0), S: 50 };
+  const at = (localHour) => advance({ core, runtime: emptyBridgeRuntime(), config: cfg, inputs: [], now: t0, localHour }).output.core.sleepiness;
+  const spread = Math.max(...[2, 6, 12, 18, 23].map(at)) - Math.min(...[2, 6, 12, 18, 23].map(at));
+  assert.ok(spread > 5, `facade circadian term must vary with hour, got spread ${spread}`);
 });
 
 /* ------------------------------------------------ config map */

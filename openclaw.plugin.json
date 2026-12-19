@@ -12,7 +12,8 @@
       "psyche_config_set",
       "psyche_config_query",
       "psyche_state_reset",
-      "psyche_feel"
+      "psyche_feel",
+      "psyche_relation"
     ]
   },
   "activation": {
@@ -180,11 +181,12 @@
             "start": { "type": "string" },
             "end": { "type": "string" },
             "note": { "type": "string" },
-            "sleepinessRate": { "type": "number", "minimum": -1, "maximum": 1, "description": "Legacy scheduling hint; a title containing 'sleep' maps to the sleep target mode." },
+            "kind": { "type": "string", "enum": ["sleep", "rest", "work", "exercise", "meal", "social", "light", "screen"], "description": "Observable activity type; sleep selects Process-S recovery, awake kinds modulate tauWake, and meal/social/exercise/light act as entraining cues." },
+            "intensity": { "type": "number", "minimum": 0, "maximum": 1, "description": "Cue strength / mental load 0..1 (default 1)." },
             "voiceGain": { "type": "number", "minimum": 0, "maximum": 2, "description": "Voice tendency multiplier while active (0..2, default 1), rendering-only." },
             "stickerGain": { "type": "number", "minimum": 0, "maximum": 2, "description": "Sticker tendency multiplier while active (0..2, default 1), rendering-only." }
           },
-          "required": ["title", "start", "end", "sleepinessRate"],
+          "required": ["title", "start", "end", "kind"],
           "oneOf": [
             { "required": ["weekday"] },
             { "required": ["date"] }

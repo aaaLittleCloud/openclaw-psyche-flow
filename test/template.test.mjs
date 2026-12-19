@@ -40,7 +40,7 @@ test('mergeTemplateConfig: admin personality wins, persisted schedule fills miss
 
 test('schedule template round-trips and sanitizes entries', () => {
   const cfg = resolveConfig({
-    scheduleItems: [{ title: 'Rest', start: '22:00', end: '23:00', weekday: 1, sleepinessRate: -0.4 }],
+    scheduleItems: [{ title: 'Rest', start: '22:00', end: '23:00', weekday: 1, kind: 'rest' }],
   });
   const t = scheduleFromConfig(cfg);
   assert.equal(t.version, 2);

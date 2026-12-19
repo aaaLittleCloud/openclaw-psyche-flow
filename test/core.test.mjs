@@ -18,6 +18,24 @@ import {
 const H = 3_600_000;
 const cfg = coreConfigFor('balanced');
 
+test('sleepRelief is the signed twin of sleepDose: saturating toward floor', () => {
+  const s0 = { ...initialState(cfg, 0), S: 50 };
+  const up = step(s0, 0, cfg, [{ kind: 'sleepDose', points: 25 }]).state.S;
+  const down = step(s0, 0, cfg, [{ kind: 'sleepRelief', points: 25 }]).state.S;
+  assert.ok(up > 50, 'dose adds pressure');
+  assert.ok(down < 50, 'relief really lowers pressure');
+  assert.ok(down >= cfg.sleep.floor, 'relief stays bounded');
+  // Symmetric doses at the same span: one moves up, the other down.
+  assert.ok(Math.abs((up - 50) - (50 - down)) < 1e-6, 'saturating maps are symmetric');
+});
+
+test('localHour event drives the circadian readout', () => {
+  const s0 = { ...initialState(cfg, 0), S: 50 };
+  const at = (hour) => step(s0, 0, cfg, [{ kind: 'localHour', hour }]).sleepiness;
+  const spread = Math.max(...[2, 6, 12, 18, 23].map(at)) - Math.min(...[2, 6, 12, 18, 23].map(at));
+  assert.ok(spread > 5, `circadian term must vary with local hour, got spread ${spread}`);
+});
+
 test('semigroup: relax(t1+t2) = relax(t2)∘relax(t1)', () => {
   for (const [x, target, rate] of [[0, 100, 0.05], [80, 20, 0.3], [50, 50, 1]]) {
     const a = relax(relax(x, target, rate, 1.5), target, rate, 2.5);
@@ -418,6 +436,30 @@ test('biphasic decay: fast phase decays strictly faster than slow phase', () => 
   assert.ok(at1h < dev0 * 0.5, `early drop is fast: 1h ${at1h.toFixed(3)} < 0.5·dev0 ${(dev0 * 0.5).toFixed(3)}`);
   const fastHalf = cfg.dynamics.joy.halfLifeHours * cfg.affect.fastRatio;
   assert.ok(fastHalf < cfg.dynamics.joy.halfLifeHours * cfg.affect.slowRatio);
+});
+
+test('reappraisal attenuates same-step impulses antecedently; no event leaves dynamics unchanged', () => {
+  const t0 = 0;
+  const base = initialState(cfg, t0);
+  const pulse = { kind: 'affect', emotion: 'joy', magnitude: 1 };
+  const plain = step(base, t0, cfg, [pulse]);
+  const reappraised = step(base, t0, cfg, [pulse, { kind: 'reappraisal', strength: 0.6 }]);
+  const beta = logit(cfg.dynamics.joy.baseline);
+  assert.ok(reappraised.state.logits.joy - beta < plain.state.logits.joy - beta,
+    'antecedent reappraisal lowers the encoded joy response');
+  assert.ok(reappraised.state.logits.joy - beta > 0, 'partial reappraisal does not invert the sign');
+  // Full reappraisal removes the impulse entirely → identical to no pulse.
+  const full = step(base, t0, cfg, [pulse, { kind: 'reappraisal', strength: 1 }]);
+  const none = step(base, t0, cfg, []);
+  assert.ok(Math.abs(full.state.logits.joy - none.state.logits.joy) < 1e-9);
+  // Two half-strength reappraisals compose as survivors (1−.5)(1−.5)=.25.
+  const twice = step(base, t0, cfg, [pulse,
+    { kind: 'reappraisal', strength: 0.5 }, { kind: 'reappraisal', strength: 0.5 }]);
+  const onceQuarter = step(base, t0, cfg, [pulse, { kind: 'reappraisal', strength: 0.75 }]);
+  assert.ok(Math.abs(twice.state.logits.joy - onceQuarter.state.logits.joy) < 1e-9);
+  // Reappraisal alone writes no state of its own.
+  const alone = step(base, t0, cfg, [{ kind: 'reappraisal', strength: 1 }]);
+  assert.ok(Math.abs(alone.state.logits.joy - none.state.logits.joy) < 1e-9);
 });
 
 test('state sanitization stays complete and finite for malformed records', () => {

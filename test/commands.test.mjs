@@ -81,7 +81,7 @@ test('/psyche verbose shows logits and two-process sleepiness', async () => {
 
 test('/psyche schedule renders the merged schedule', async () => {
   const today = new Date().toISOString().slice(0, 10);
-  const f = fixture({ scheduleItems: [{ title: 'Rest', start: '22:00', end: '23:00', date: today, sleepinessRate: -0.5 }] });
+  const f = fixture({ scheduleItems: [{ title: 'Rest', start: '22:00', end: '23:00', date: today, kind: 'sleep' }] });
   const text = (await invoke(f, 'schedule')).text;
   assert.match(text, /Rest/);
 });

@@ -1,5 +1,5 @@
 /**
- * PsycheFlow 1.0 — host config resolution.
+ * Host config resolution.
  *
  * ALL model parameters now live in one CoreConfig produced by the scientific
  * core. The host keeps only its own concerns (whitelist, timezone, schedule,
@@ -9,7 +9,7 @@
  * retained anywhere. Every value is sanitized by the core's own sanitizers.
  */
 import {
-  coreConfigFor, mergeCoreConfig, profileLine,
+  coreConfigFor, mergeCoreConfig,
   type CoreConfig,
 } from './core/index.js';
 import {
@@ -118,14 +118,29 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
   };
 }
 
-/** Merge per-agent overrides over global config → effective config for one agent. */
+/**
+ * Merge per-agent overrides over global config → effective config for one agent.
+ * Only keys the agent ACTUALLY set are merged. Spreading global.core into the
+ * override (an earlier bug) re-applied the old derived model fields on top of
+ * a newly chosen personality, so Big Five changed but dynamics/affect stayed put.
+ */
 export function resolveForAgent(global: ResolvedConfig, overrides: unknown): ResolvedConfig {
   const o = (overrides && typeof overrides === 'object' && !Array.isArray(overrides))
     ? overrides as Record<string, unknown> : {};
-  const touched = Object.keys(coreInput(o)).some((k) => (o as Record<string, unknown>)[k] !== undefined);
-  const core = touched
-    ? mergeCoreConfig(global.core, coreInput({ ...global.core, ...o }))
-    : global.core;
+  const mapped = coreInput(o);
+  const sourceKeys: Record<string, readonly string[]> = {
+    personality: ['personality', 'persona'],
+    dynamics: ['dynamics'],
+    affect: ['affect', 'affectCfg'],
+    sleep: ['sleep', 'sleepinessCfg'],
+    friction: ['friction', 'irritationCfg'],
+  };
+  const corePatch: Record<string, unknown> = {};
+  for (const [target, keys] of Object.entries(sourceKeys)) {
+    if (keys.some((k) => o[k] !== undefined)) corePatch[target] = mapped[target];
+  }
+  const touched = Object.keys(corePatch).length > 0;
+  const core = touched ? mergeCoreConfig(global.core, corePatch) : global.core;
   return {
     ...global,
     core,
@@ -144,5 +159,3 @@ export function resolveForAgent(global: ResolvedConfig, overrides: unknown): Res
   };
 }
 
-/** One-line personality report (Big Five), for config_query. */
-export const personaLine = (input: unknown): string => profileLine(input);

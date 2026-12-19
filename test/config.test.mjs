@@ -44,10 +44,28 @@ test('resolveForAgent: agent overrides win; global-only fields stay global', () 
   assert.deepEqual(eff.whitelist, ['main']);
 });
 
-test('resolveForAgent: Big Five override changes core config', () => {
+test('resolveForAgent: Big Five override re-derives dynamics and affect', () => {
   const g = resolveConfig({ personality: 'balanced' });
   const eff = resolveForAgent(g, { personality: 'reactive' });
   assert.ok(eff.core.personality.neuroticism > g.core.personality.neuroticism);
+  // Regression: the old implementation spread global.core into the patch, so the
+  // derived fields stayed at balanced values even though the vector changed.
+  assert.notEqual(eff.core.affect.gain, g.core.affect.gain, 'personality must move affect.gain');
+  assert.notEqual(eff.core.friction.halfLifeHours, g.core.friction.halfLifeHours, 'personality must move friction half-life');
+  const emo = 'fear';
+  assert.notEqual(eff.core.dynamics[emo].baseline, g.core.dynamics[emo].baseline, 'personality must move emotion baselines');
+});
+
+test('personality short aliases O/C/E/A/N resolve and full vectors pass through', () => {
+  const short = resolveConfig({ personality: { O: 0.1, C: 0.2, E: 0.3, A: 0.4, N: 0.5 } });
+  const full = resolveConfig({ personality: { openness: 0.1, conscientiousness: 0.2, extraversion: 0.3, agreeableness: 0.4, neuroticism: 0.5 } });
+  assert.deepEqual(short.core.personality, full.core.personality);
+  assert.equal(short.core.personality.neuroticism, 0.5);
+});
+
+test('config patch rejects an incomplete Big-Five vector with a named error', () => {
+  const r = validateConfigPatch({ personality: { O: 0.1, C: 0.2 } });
+  assert.match(r.error ?? '', /missing:.*extraversion/);
 });
 
 test('validateConfigPatch keeps new fields, reports ignored keys and rejects direct state writes', () => {

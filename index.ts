@@ -25,7 +25,7 @@ const SHUTDOWN_FLUSH_MS = 8000;
 export default definePluginEntry({
   id: "psyche-flow",
   name: "PsycheFlow",
-  description: "Living inner state for OpenClaw agents: Plutchik emotions, two-process sleepiness, friction, a schedule and cron events, injected each turn and driven by eight model tools.",
+  description: "Living inner state for OpenClaw agents: Plutchik emotions, two-process sleepiness, friction, a schedule, cron events and partner-specific relational style, injected each turn and driven by nine model tools.",
   register(api) {
     const log = createLog(api.logger);
     try {
@@ -81,7 +81,7 @@ export default definePluginEntry({
           const view = await store.withAgentLock(key, async () => {
             const base = await store.get(key);
             const cfg = resolveForAgent(config, base.overrides);
-            const { localHour, activity } = stepContext(cfg, now, base.scheduleItems);
+            const { localHour, plan, cueOnset, cueKey } = stepContext(cfg, now, base.scheduleItems);
 
             // Events decide WHAT fired (pure); the facade decides HOW state changes.
             const roll = rollEvents(base, cfg, now, cfg.timezone);
@@ -91,23 +91,17 @@ export default definePluginEntry({
                 inputs.push({ kind: 'affectDelta', at: now, deltas: f.emotionDelta, source: 'cron' });
               }
               if (Number(f.sleepinessDelta) !== 0) {
-                // Negative sleepinessDelta = recovery -> mapped to a wake zeitgeber's opposite;
-                // positive = pressure dose. Doses are non-negative in the core, so sign selects mode.
-                if (f.sleepinessDelta < 0) {
-                  inputs.push({ kind: 'zeitgeber', at: now, type: 'wake', intensity: Math.min(1, -f.sleepinessDelta / 25) });
-                } else {
-                  inputs.push({ kind: 'dose', at: now, sleep: f.sleepinessDelta });
-                }
+                // Signed homeostatic dose: positive adds pressure, negative relieves it.
+                // The adapter translates the sign into sleepDose / sleepRelief; both are
+                // saturating one-shot pulses, so a "slept well" event really recovers.
+                inputs.push({ kind: 'dose', at: now, sleep: f.sleepinessDelta });
               }
             }
-            // Schedule sleep slot -> sleepTarget mode (drift-before law), via a mode-only zeitgeber.
-            if (activity.kind === 'item' && activity.item.title.toLowerCase().includes('sleep')) {
-              inputs.push({ kind: 'zeitgeber', at: now, type: 'sleep', intensity: 1 });
-            }
-
+            // The active slot's sleep mode and entraining cue are injected by
+            // the facade from its declared ActivityPlan — no title-text guessing.
             const result = advance({
               core: base.core, runtime: base.bridge ?? emptyBridgeRuntime(),
-              config: cfg.core, inputs, now, localHour,
+              config: cfg.core, inputs, now, localHour, plan, cueOnset, cueKey,
             });
             const next: AgentState = {
               ...base,
@@ -160,7 +154,7 @@ export default definePluginEntry({
           const next = await store.withAgentLock(key, async () => {
             const base = await store.get(key);
             const cfg = resolveForAgent(config, base.overrides);
-            const { localHour } = stepContext(cfg, now, base.scheduleItems);
+            const { localHour, plan, cueOnset, cueKey } = stepContext(cfg, now, base.scheduleItems);
             const result = advance({
               core: base.core, runtime: base.bridge ?? emptyBridgeRuntime(),
               config: cfg.core,
@@ -169,7 +163,7 @@ export default definePluginEntry({
                 text: outputs.textLength, voice: outputs.voiceChars,
                 sticker: outputs.stickerCount, media: outputs.mediaCount,
               }],
-              now, localHour,
+              now, localHour, plan, cueOnset, cueKey,
             });
             return { ...base, core: result.core, bridge: result.runtime };
           });
@@ -197,7 +191,7 @@ export default definePluginEntry({
         { optional: false },
       );
       api.registerCommand(createPsycheCommand({ store, getConfig: () => config }) as never);
-      log.info("registration complete: 4.0 bridge facade, tools and /psyche ready");
+      log.info("registration complete: bridge facade with relational gate, nine tools and /psyche ready");
     } catch (error) {
       log.error(`registration failed; plugin stays dormant: ${errText(error)}`);
     }

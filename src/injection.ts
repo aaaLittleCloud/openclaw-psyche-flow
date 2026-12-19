@@ -1,8 +1,8 @@
 /**
- * PsycheFlow 4.0 — injection block assembly (pure rendering).
+ * Injection block assembly (pure rendering).
  *
  * This module ONLY renders a frozen BridgeOutput produced by the facade's single
- * step(). It NEVER advances state and NEVER re-derives强度 from logits — the old
+ * step(). It NEVER advances state and NEVER re-derives intensity from logits — the old
  * intensitiesOf()/rankEmotions() "second mathematics" is gone. Intensities,
  * sleepiness and coreAffect are consumed exactly as the core produced them.
  *
@@ -19,6 +19,7 @@ import type { EmotionId } from './core/index.js';
 import { activeEvents } from './events.js';
 import {
   DATA_GUARDS, LABELS, ENERGY_LINES, BEHAVIOR, OUTPUT_WINDOW, cadenceHint,
+  relationBehavior,
 } from './messages.js';
 import { INJECTION_LIMITS, type ResolvedConfig } from './config.js';
 import type { AgentState } from './types.js';
@@ -148,8 +149,12 @@ function outputHintText(intensities: Readonly<Partial<Record<EmotionId, number>>
     const scale = 94 / (voice + sticker);
     voice *= scale; sticker *= scale;
   }
-  const vq = config.voiceOutput ? Math.min(OUTPUT_WINDOW, Math.max(0, Math.round((voice * OUTPUT_WINDOW) / 100))) : 0;
-  const sq = config.stickersOutput ? Math.min(OUTPUT_WINDOW, Math.max(0, Math.round((sticker * OUTPUT_WINDOW) / 100))) : 0;
+  const computedV = Math.min(OUTPUT_WINDOW, Math.max(0, Math.round((voice * OUTPUT_WINDOW) / 100)));
+  const computedS = Math.min(OUTPUT_WINDOW, Math.max(0, Math.round((sticker * OUTPUT_WINDOW) / 100)));
+  // An enabled switch must be observable: floor each channel at 1 of N so the
+  // reader can tell the feature is on; mood still scales it upward from there.
+  const vq = config.voiceOutput ? Math.max(1, computedV) : 0;
+  const sq = config.stickersOutput ? Math.max(1, computedS) : 0;
   return cadenceHint(vq, sq, sleepiness < 35, sleepiness >= 70);
 }
 
@@ -195,7 +200,10 @@ export function renderInjection(
   const sleepiness = output.displaySleepiness;
   const energy = ENERGY_LINES[energyIndex(sleepiness)];
   const hint = outputHintText(output.core.intensities, sleepiness, config, slot);
-  const instruction = `${energy} ${regulatedBehavior(config, output.regulation)}${hint !== '' ? ` ${hint}` : ''}`;
+  // Relational guidance is expression-layer only: it changes HOW the frozen
+  // inner state is rendered, never the state itself. Absent partner -> no text.
+  const relText = relationBehavior(output.relation ?? null);
+  const instruction = `${energy} ${regulatedBehavior(config, output.regulation)}${relText !== '' ? ` ${relText}` : ''}${hint !== '' ? ` ${hint}` : ''}`;
 
   return buildInjection({
     guardText: DATA_GUARDS[config.injectionMode],

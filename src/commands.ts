@@ -1,5 +1,5 @@
 /**
- * PsycheFlow 4.0 — user-facing /psyche command (read-only views).
+ * User-facing /psyche command (read-only views).
  *
  *   /psyche                 → concise status
  *   /psyche verbose         → detailed state (read-only; no event roll, no state write)
@@ -56,10 +56,10 @@ interface Snapshot {
 /** Pure read snapshot: facade advances time for the view only; nothing persisted. */
 function snapshot(state: AgentState, config: ResolvedConfig, now: number): Snapshot {
   const cfg = resolveForAgent(config, state.overrides);
-  const { localHour, activity: act } = stepContext(cfg, now, state.scheduleItems);
+  const { localHour, activity: act, plan, cueOnset, cueKey } = stepContext(cfg, now, state.scheduleItems);
   const r = advance({
     core: state.core, runtime: state.bridge ?? emptyBridgeRuntime(),
-    config: cfg.core, inputs: [], now, localHour,
+    config: cfg.core, inputs: [], now, localHour, plan, cueOnset, cueKey,
   });
   const out = r.output.core;
   return {

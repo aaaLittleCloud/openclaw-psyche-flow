@@ -99,7 +99,7 @@ export function personalityOf(raw: unknown): BigFive {
   if (typeof raw === 'string' && PROFILE_IDS.includes(raw as ProfileId)) {
     return { ...PROFILES[raw as ProfileId] };
   }
-  const r = asRecord(raw);
+  const r = normalizeBigFive(raw);
   return {
     openness: num(r.openness, 0, -1, 1),
     conscientiousness: num(r.conscientiousness, 0, -1, 1),
@@ -146,6 +146,25 @@ function shapeOf(p: BigFive): DerivedConfig {
     halfLifeHours: DEFAULT_FRICTION.halfLifeHours * clamp(1 + 0.30 * p.neuroticism, 0.6, 1.4),
   });
   return { dynamics, affect, sleep, friction };
+}
+
+/** Canonical short aliases accepted for the five dimensions (model-facing). */
+const BIG_FIVE_ALIASES: Readonly<Record<string, keyof BigFive>> = Object.freeze({
+  O: 'openness', C: 'conscientiousness', E: 'extraversion',
+  A: 'agreeableness', N: 'neuroticism',
+});
+
+/** Normalize a Big-Five vector: short aliases and full names both accepted. */
+export function normalizeBigFive(raw: unknown): Record<string, unknown> {
+  const r = asRecord(raw);
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(r)) {
+    const canonical = BIG_FIVE_ALIASES[key] ?? key;
+    if ((Object.values(BIG_FIVE_ALIASES) as string[]).includes(canonical as string)) {
+      out[canonical] = value;
+    }
+  }
+  return out;
 }
 
 /** Produce a complete core config from a profile name or a Big-Five vector. */

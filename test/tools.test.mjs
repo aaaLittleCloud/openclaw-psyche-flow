@@ -45,11 +45,12 @@ function runTool(f, name, params) {
   return run(f.byName(name), params);
 }
 
-test('createTools exposes exactly the eight 4.0 tools with descriptions', () => {
+test('createTools exposes exactly the nine 4.0 tools with descriptions', () => {
   const f = fixture();
   assert.deepEqual(f.tools.map((t) => t.name), [
     'psyche_schedule_set', 'psyche_schedule_query', 'psyche_event_set', 'psyche_event_query',
     'psyche_config_set', 'psyche_config_query', 'psyche_state_reset', 'psyche_feel',
+    'psyche_relation',
   ]);
   for (const t of f.tools) assert.ok(t.description.length > 0, `${t.name} has a description`);
 });
@@ -133,7 +134,7 @@ test('psyche_schedule_set/query round-trip an agent schedule', async () => {
   const f = fixture();
   const add = await runTool(f, 'psyche_schedule_set', {
     action: 'add',
-    entries: [{ title: 'Rest', weekday: 1, start: '22:00', end: '23:00', sleepinessRate: -0.5 }],
+    entries: [{ title: 'Rest', weekday: 1, start: '22:00', end: '23:00', kind: 'rest' }],
   });
   assert.equal(add.details.ok, true);
   assert.match(add.content[0].text, /ids:/);
@@ -143,6 +144,40 @@ test('psyche_schedule_set/query round-trip an agent schedule', async () => {
   const q = await runTool(f, 'psyche_schedule_query', { scope: 'agent', range: 'week' });
   assert.equal(q.details.ok, true);
   assert.match(q.content[0].text, /Rest/);
+  assert.match(q.content[0].text, /kind rest/, 'query exposes activity kind');
+});
+
+test('psyche_event_query exposes cooldownDays and exclusiveGroup', async () => {
+  const f = fixture();
+  const add = await runTool(f, 'psyche_event_set', {
+    action: 'add',
+    entries: [{
+      name: 'Test event', text: 'x', cron: '0 12 * * *', probability: 0.5,
+      cooldownDays: 3, exclusiveGroup: 'testgrp', emotionDelta: { joy: 0.2 },
+    }],
+  });
+  assert.equal(add.details.ok, true);
+  const q = await runTool(f, 'psyche_event_query');
+  assert.match(q.content[0].text, /cooldown 3d/);
+  assert.match(q.content[0].text, /group testgrp/);
+});
+
+test('psyche_config_query exposes timezone and refreshMinutes', async () => {
+  const f = fixture();
+  const q = await runTool(f, 'psyche_config_query');
+  assert.match(q.content[0].text, /Timezone:.*refresh \d+ min/);
+});
+
+test('psyche_feel reports applied deltas without debug residue', async () => {
+  const f = fixture();
+  const r = await runTool(f, 'psyche_feel', { deltas: { joy: 0.3, fear: -0.2 } });
+  assert.equal(r.details.ok, true);
+  const text = r.content[0].text;
+  assert.match(text, /2 emotion\(s\) changed/);
+  assert.match(text, /Joy \+0.3/);
+  assert.match(text, /Fear -0.2/);
+  assert.equal(text.includes('missing key'), false);
+  assert.equal(text.includes('no noticeable change'), false);
 });
 
 test('psyche_schedule_set validates action and rejects an empty list', async () => {
@@ -172,6 +207,39 @@ test('psyche_event_set rejects an unknown emotion id', async () => {
   });
   assert.equal(r.details.ok, false);
   assert.match(r.content[0].text, /Unknown emotionDelta key/);
+});
+
+test('psyche_relation defines, reports, queries and forgets a partner through the facade', async () => {
+  const f = fixture();
+  const bad = await runTool(f, 'psyche_relation', { action: 'define', partnerId: '__proto__' });
+  assert.equal(bad.details.ok, false, 'prototype keys are rejected');
+
+  const defined = await runTool(f, 'psyche_relation', {
+    action: 'define', partnerId: 'alice', label: 'romantic', anxiety: 0.6, avoidance: 0.2,
+  });
+  assert.equal(defined.details.ok, true);
+  let st = await f.store.get('main');
+  assert.equal(st.bridge.relations.alice.model, 'communal', 'label infers the Fiske model');
+  assert.equal(st.bridge.relations.alice.orientation.anxiety, 0.6);
+  assert.equal(st.bridge.activePartnerId, 'alice');
+
+  const event = await runTool(f, 'psyche_relation', {
+    action: 'event', partnerId: 'alice', event: 'disclosure',
+  });
+  assert.equal(event.details.ok, true);
+  st = await f.store.get('main');
+  assert.ok(st.bridge.relations.alice.closeness > 0, 'reciprocal disclosure builds closeness');
+  assert.equal(st.bridge.relations.alice.interactions, 1);
+
+  const query = await runTool(f, 'psyche_relation', { action: 'query' });
+  assert.match(query.content[0].text, /alice/);
+  assert.match(query.content[0].text, /communal/);
+
+  const removed = await runTool(f, 'psyche_relation', { action: 'remove', partnerId: 'alice' });
+  assert.equal(removed.details.ok, true);
+  st = await f.store.get('main');
+  assert.equal(st.bridge.relations.alice, undefined);
+  assert.equal(st.bridge.activePartnerId, null);
 });
 
 test('psyche_state_reset scopes work and never mutate unrelated fields', async () => {

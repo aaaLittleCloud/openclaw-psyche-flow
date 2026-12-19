@@ -4,7 +4,9 @@ import {
   FLOW_OPEN_TAG, FLOW_CLOSE_TAG, DATA_OPEN_TAG, DATA_CLOSE_TAG,
   buildInjection, energyIndex, moodLine, frictionLine, roundTime,
 } from '../src/injection.ts';
-import { BEHAVIOR, DATA_GUARDS, ENERGY_LINES } from '../src/messages.ts';
+import {
+  BEHAVIOR, DATA_GUARDS, ENERGY_LINES, relationBehavior,
+} from '../src/messages.ts';
 
 // moodLine now consumes the core's intensity vector directly — no logits, no re-derivation.
 const calmIntensities = {};
@@ -85,6 +87,25 @@ test('buildInjection fails closed when the skeleton cannot fit', () => {
     moodText: 'M', frictionText: '', instructionText: 'I', maxChars: 200,
   });
   assert.equal(out, '');
+});
+
+test('relationBehavior is silent without a partner and style-aware with one', () => {
+  assert.equal(relationBehavior(null), '');
+  const close = {
+    partnerId: 'a', label: 'partner', model: 'communal', closeness: 0.95,
+    disclosure: 'intimate', suppression: 0, inclusive: true, style: 'warm',
+  };
+  const text = relationBehavior(close);
+  assert.match(text, /communal bond/);
+  assert.match(text, /Candour/);
+  assert.match(text, /inclusive/i);
+
+  const guarded = { ...close, model: 'equality', disclosure: 'surface', suppression: 0.8, inclusive: false, style: 'reciprocal' };
+  const guardedText = relationBehavior(guarded);
+  assert.match(guardedText, /equal, reciprocal/);
+  assert.match(guardedText, /surface level/);
+  assert.match(guardedText, /restrained/);
+  assert.doesNotMatch(guardedText, /inclusive/i);
 });
 
 test('all three tiers carry the core rules and none repeats the energy line', () => {

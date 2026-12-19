@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseCron, cronMatches, sanitizeEvents, ensureEventIds,
-  validateEventGroups, sanitizeEmotionDelta, rollEvents, expireEffects,
+  validateEventGroups, sanitizeEmotionDelta, rollEvents, expireEffects, hazardRecovery,
 } from '../src/events.ts';
 import { defaultAgentState } from '../src/state.ts';
 
@@ -78,6 +78,58 @@ test('rollEvents fires at most once per matching minute (eventLastMinute gate)',
   const withRecords = { ...st, eventLastMinute: first.eventLastMinute, eventLastHit: first.eventLastHit };
   const second = rollEvents(withRecords, cfg, now, 'UTC');
   assert.equal(second.fired.length, 0, 'same minute does not re-fire');
+});
+
+test('hazardRecovery: smooth spontaneous recovery replaces the hard cooldown gate', () => {
+  const DAY = 86_400_000;
+  // No cooldown -> no habituation -> full hazard always.
+  assert.equal(hazardRecovery(0, 0), 1);
+  assert.equal(hazardRecovery(10 * DAY, 0), 1);
+  // Just fired -> suppressed; one tau -> 1-1/e; grows monotonically toward 1.
+  assert.equal(hazardRecovery(0, 1), 0);
+  assert.ok(Math.abs(hazardRecovery(DAY, 1) - (1 - Math.exp(-1))) < 1e-12);
+  assert.ok(hazardRecovery(0.5 * DAY, 1) < hazardRecovery(DAY, 1));
+  assert.ok(hazardRecovery(2 * DAY, 1) > hazardRecovery(DAY, 1));
+  assert.ok(hazardRecovery(1e12, 1) > 0.999999);
+  // Defensive: non-finite / negative degrades safely.
+  assert.equal(hazardRecovery(NaN, 1), 1);
+  assert.equal(hazardRecovery(-DAY, 1), 0);
+});
+
+test('rollEvents: habituated event recovers — suppressed right after a hit, fires after long recovery', () => {
+  // probability=1, cooldown=1 day: immediately after a hit the recovered hazard
+  // is ~0 (no re-fire), after 3 days it is >0.95 (near-certain re-fire).
+  const ev = { id: 'e', name: 'E', text: 't', cron: '* * * * *', probability: 1,
+    cooldownDays: 1, durationMinutes: 60, exclusiveGroup: '', emotionDelta: { joy: 0.2 }, sleepinessDelta: 0 };
+  const cfg = { randomEventsEnabled: true, randomEvents: [ev] };
+  const t0 = Date.UTC(2026, 0, 5, 12, 0);
+  const first = rollEvents(defaultAgentState('a'), cfg, t0, 'UTC');
+  assert.equal(first.fired.length, 1, 'first opportunity fires at h=1');
+  // ~1 minute later: within recovery, hazard ≈ 0.0007 -> should not re-fire.
+  const soon = { eventLastHit: first.eventLastHit, eventLastMinute: {} };
+  const second = rollEvents({ ...defaultAgentState('a'), ...soon }, cfg, t0 + 60_000, 'UTC');
+  assert.equal(second.fired.length, 0, 'just-hit event is habituation-suppressed');
+  // 5 days later: fully recovered -> fires again.
+  const late = { eventLastHit: first.eventLastHit, eventLastMinute: {} };
+  const third = rollEvents({ ...defaultAgentState('a'), ...late }, cfg, t0 + 5 * 86_400_000, 'UTC');
+  assert.equal(third.fired.length, 1, 'fully recovered event fires again');
+});
+
+test('rollEvents: exclusive group is a competing-risks set, not array-order priority', () => {
+  // Two group members with h=1 and h=0: the h=1 cause must win regardless of
+  // array position (old first-hit-wins would pick whichever came first where h>0).
+  const mk = (id, probability) => ({ id, name: id, text: 't', cron: '* * * * *', probability,
+    cooldownDays: 0, durationMinutes: 60, exclusiveGroup: 'g', emotionDelta: {}, sleepinessDelta: 0 });
+  const cfg = { randomEventsEnabled: true, randomEvents: [mk('zero', 0), mk('sure', 1)] };
+  const now = Date.UTC(2026, 0, 5, 12, 0);
+  for (let i = 0; i < 20; i += 1) {
+    const r = rollEvents(defaultAgentState('a'), cfg, now, 'UTC');
+    assert.equal(r.fired.length, 1, 'exactly one cause fires');
+    assert.equal(r.fired[0].eventId, 'sure', 'the h=1 cause wins every draw');
+  }
+  // All-zero group: survival is certain, nothing fires.
+  const none = { randomEventsEnabled: true, randomEvents: [mk('a', 0), mk('b', 0)] };
+  assert.equal(rollEvents(defaultAgentState('a'), none, now, 'UTC').fired.length, 0);
 });
 
 test('expireEffects drops ended effects', () => {

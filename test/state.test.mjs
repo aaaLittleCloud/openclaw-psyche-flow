@@ -14,7 +14,9 @@ test('defaultAgentState: v4 shape, neutral core, empty bridge', () => {
   assert.equal(s.core.S, 15);
   assert.equal(s.core.friction, 0);
   assert.equal(s.core.drift, 0);
-  assert.deepEqual(s.bridge, { version: 1, phaseOffset: 0, habituation: {} });
+  assert.deepEqual(s.bridge, {
+    version: 3, phaseOffset: 0, habituation: {}, relations: {}, activePartnerId: null, cueAt: {},
+  });
   assert.deepEqual(s.recentRuns, []);
   assert.deepEqual(s.overrides, {});
   for (const id of EMOTION_IDS) {

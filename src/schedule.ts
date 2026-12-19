@@ -10,6 +10,7 @@
  */
 import crypto from 'node:crypto';
 import { sanitizeInlineText } from './utils.js';
+import { ACTIVITY_KINDS, isActivityKind, legacyKindFor, type ActivityKind } from './bridge/activity.js';
 
 export interface ScheduleItem {
   id: string;
@@ -19,8 +20,10 @@ export interface ScheduleItem {
   start: string;
   end: string;
   note: string;
-  /** Signed sleepiness rate (−1..1 per hour) applied while the slot is active; positive → 100, negative → 0. */
-  sleepinessRate: number;
+  /** Behaviourally observable activity type (sleep/rest/work/exercise/meal/social/light/screen). */
+  kind: ActivityKind;
+  /** Cue strength / mental load in 0..1 (default 1). Scales tau modulation and zeitgeber intensity. */
+  intensity?: number;
   /** Multiplier on the voice tendency score while active (0..2, default 1). */
   voiceGain?: number;
   /** Multiplier on the sticker tendency score while active (0..2, default 1). */
@@ -132,12 +135,19 @@ export function sanitizeScheduleItems(raw: unknown): ScheduleItem[] {
   if (!Array.isArray(raw)) return [];
   const out: ScheduleItem[] = [];
   for (const entry of raw) {
-    // Persistence is lenient for legacy entries saved before sleepinessRate existed: a missing
-    // rate defaults to 0 (hold), so loading never drops a user's schedule. Creation stays strict.
-    const candidate = (entry && typeof entry === 'object' && !Array.isArray(entry)
-      && (entry as Record<string, unknown>).sleepinessRate === undefined)
-      ? { ...(entry as Record<string, unknown>), sleepinessRate: 0 }
-      : entry;
+    // Migration: legacy entries carry a signed sleepinessRate and no kind.
+    // Derive an observable activity type from it so a stored schedule still loads.
+    let candidate = entry;
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const e = entry as Record<string, unknown>;
+      if (!isActivityKind(e.kind)) {
+        const rate = Number(e.sleepinessRate);
+        candidate = {
+          ...e,
+          kind: legacyKindFor(e.title, Number.isFinite(rate) ? rate : 0),
+        };
+      }
+    }
     const v = validateEntry(candidate, false);
     if (v.ok) {
       out.push(v.entry);
@@ -224,12 +234,16 @@ export function validateEntry(entry: unknown, partial = false, opts: ValidateEnt
     else result.note = s;
   } else if (!partial) result.note = '';
 
-  // Sleepiness rate is mandatory on add: positive → limit 100, negative → limit 0, zero holds.
-  if (has('sleepinessRate')) {
-    const n = Number(e.sleepinessRate);
-    if (!Number.isFinite(n) || n < -1 || n > 1) problems.push('sleepinessRate must be in -1..1');
-    else result.sleepinessRate = Math.round(n * 1000) / 1000;
-  } else if (!partial) problems.push('Missing sleepinessRate');
+  // Activity kind is mandatory on add: an observable behaviour, not an invented rate.
+  if (has('kind')) {
+    if (!isActivityKind(e.kind)) problems.push(`kind must be one of: ${ACTIVITY_KINDS.join(', ')}`);
+    else result.kind = e.kind;
+  } else if (!partial) problems.push('Missing kind');
+  if (has('intensity')) {
+    const n = Number(e.intensity);
+    if (!Number.isFinite(n) || n < 0 || n > 1) problems.push('intensity must be in 0..1');
+    else result.intensity = Math.round(n * 1000) / 1000;
+  }
   for (const key of ['voiceGain', 'stickerGain'] as const) {
     if (has(key)) {
       const n = Number(e[key]);
@@ -505,6 +519,15 @@ export function formatItem(item: unknown, showId = false): string {
   const it = (item && typeof item === 'object') ? item as ScheduleItem : ({} as ScheduleItem);
   let s = `"${String(it.title ?? '')}" ${String(it.start ?? '')}-${String(it.end ?? '')}`;
   if (it.note) s += `: ${it.note}`;
+  // Query mode exposes the editable parameters; injection keeps the short form.
+  if (showId) {
+    const bits: string[] = [];
+    if (isActivityKind(it.kind)) bits.push(`kind ${it.kind}`);
+    if (it.intensity !== undefined && Number.isFinite(it.intensity)) bits.push(`intensity ${it.intensity}`);
+    if (it.voiceGain !== undefined && Number.isFinite(it.voiceGain)) bits.push(`voice ${it.voiceGain}`);
+    if (it.stickerGain !== undefined && Number.isFinite(it.stickerGain)) bits.push(`sticker ${it.stickerGain}`);
+    if (bits.length > 0) s += ` [${bits.join(', ')}]`;
+  }
   if (showId && typeof it.id === 'string' && it.id !== '') s += ` (id ${it.id})`;
   return s;
 }

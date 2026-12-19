@@ -1,5 +1,5 @@
 /**
- * PsycheFlow 4.0 — validation for `psyche_config_set` patches.
+ * Validation for `psyche_config_set` patches.
  *
  * Model fields now carry the CORE's names (personality / dynamics / affect /
  * sleep / friction). Old names (persona/affectCfg/sleepinessCfg/irritationCfg,
@@ -8,7 +8,7 @@
  * Deep numeric validation of the model groups is delegated to the core's own
  * sanitizers at resolve time; here we enforce shapes and ranges of the patch.
  */
-import { EMOTION_IDS } from './core/index.js';
+import { EMOTION_IDS, normalizeBigFive } from './core/index.js';
 import { ensureEventIds, sanitizeEvents, validateEventEntry, validateEventGroups } from './events.js';
 import { isValidTimezone } from './schedule.js';
 
@@ -66,10 +66,27 @@ export function validateConfigPatch(raw: unknown, maxEntries = 50): ConfigPatchV
 
   if ('personality' in filtered) {
     const p = filtered.personality;
-    const isProfile = typeof p === 'string' && ['balanced', 'resilient', 'reactive', 'steady', 'sensitive'].includes(p);
+    const profiles = ['balanced', 'resilient', 'reactive', 'steady', 'sensitive'];
+    const isProfile = typeof p === 'string' && profiles.includes(p);
     const isVector = !!p && typeof p === 'object' && !Array.isArray(p);
-    if (!isProfile && !isVector) {
-      return { filtered, ignored, error: invalid('personality', p, 'a profile name or a Big Five vector') };
+    if (isProfile) {
+      // Keep the profile name; the core expands it to a full Big-Five vector.
+    } else if (isVector) {
+      const vec = normalizeBigFive(p);
+      const dims = ['openness', 'conscientiousness', 'extraversion', 'agreeableness', 'neuroticism'];
+      const missing = dims.filter((d) => vec[d] === undefined);
+      if (missing.length > 0) {
+        return { filtered, ignored, error: invalid('personality', p, `all five dimensions (missing: ${missing.join(', ')})`) };
+      }
+      for (const d of dims) {
+        const v = vec[d];
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < -1 || v > 1) {
+          return { filtered, ignored, error: invalid(`personality.${d}`, v, 'a number in -1..1') };
+        }
+      }
+      filtered.personality = Object.fromEntries(dims.map((d) => [d, vec[d]]));
+    } else {
+      return { filtered, ignored, error: invalid('personality', p, `a profile name (${profiles.join(', ')}) or an object with O, C, E, A, N`) };
     }
   }
 

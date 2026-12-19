@@ -1,5 +1,5 @@
 /**
- * PsycheFlow 4.0 — eight model tools (pure JSON Schema + async execute, never throw).
+ * Model tools (pure JSON Schema + async execute, never throw).
  *
  * Identity comes from the host's trusted toolContext, never from model params.
  * EVERY state write goes through the bridge facade's single advance() under the
@@ -16,8 +16,13 @@ import { EMOTION_IDS, EMOTION_NAMES, profileLine } from './core/index.js';
 import { validateConfigPatch } from './config-patch.js';
 import { INJECTION_LIMITS, resolveConfig, resolveForAgent, type ResolvedConfig } from './config.js';
 import { defaultAgentState } from './state.js';
-import { advance, emptyBridgeRuntime, cleanDeltas } from './bridge/index.js';
+import {
+  advance, emptyBridgeRuntime, cleanDeltas,
+  sanitizePartnerId, isRelationalModel, isRelationalEvent,
+} from './bridge/index.js';
+import type { PsycheInput } from './bridge/index.js';
 import { stepContext } from './step-context.js';
+import { ACTIVITY_KINDS } from './bridge/activity.js';
 import { TOOL_DESCRIPTIONS } from './messages.js';
 import type { AgentState, AgentOverrides } from './types.js';
 import type { AgentStateStore } from './state-store.js';
@@ -60,7 +65,9 @@ function describeEvent(ev: RandomEvent): string {
     .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] !== 0);
   const delta = emo.length > 0 ? `, delta ${emo.map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v}`).join(' ')}` : '';
   const sleep = Number(ev.sleepinessDelta) !== 0 ? `, sleepiness ${Number(ev.sleepinessDelta) > 0 ? '+' : ''}${ev.sleepinessDelta}` : '';
-  return `${ev.name} (id ${ev.id}, cron ${ev.cron}, probability ${Math.round(ev.probability * 100)}%, lasts ${ev.durationMinutes} min${delta}${sleep})`;
+  const cool = Number.isFinite(ev.cooldownDays) ? `, cooldown ${ev.cooldownDays}d` : '';
+  const group = typeof ev.exclusiveGroup === 'string' && ev.exclusiveGroup !== '' ? `, group ${ev.exclusiveGroup}` : '';
+  return `${ev.name} (id ${ev.id}, cron ${ev.cron}, probability ${Math.round(ev.probability * 100)}%, lasts ${ev.durationMinutes} min${delta}${sleep}${cool}${group})`;
 }
 
 function parseEntryList(params: Record<string, unknown>): { entries: unknown[]; error?: string } {
@@ -125,14 +132,25 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
             properties: {
               id: { type: 'string' },
               title: { type: 'string' },
-              weekday: { type: 'integer', minimum: 1, maximum: 7 },
-              date: { type: 'string' },
+              weekday: { type: 'integer', minimum: 1, maximum: 7, description: '1=Mon..7=Sun; mutually exclusive with date' },
+              date: { type: 'string', description: 'YYYY-MM-DD; mutually exclusive with weekday' },
               start: { type: 'string' },
               end: { type: 'string' },
               note: { type: 'string' },
+              kind: {
+                type: 'string', enum: [...ACTIVITY_KINDS],
+                description: 'Required on add: the observable activity — sleep, rest, work, exercise, meal, social, light or screen.',
+              },
+              intensity: { type: 'number', minimum: 0, maximum: 1, description: 'Cue strength / mental load, 0..1 (default 1).' },
               voiceGain: { type: 'number', minimum: 0, maximum: 2 },
               stickerGain: { type: 'number', minimum: 0, maximum: 2 },
             },
+            // On add: title/start/end/kind plus exactly one of weekday/date.
+            // On update/remove: id only is enough; keep this out of the top-level required.
+            anyOf: [
+              { required: ['title', 'start', 'end', 'kind'] },
+              { required: ['id'] },
+            ],
           },
         },
       },
@@ -403,6 +421,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         const cfg = resolveForAgent(getConfig(), agent.state.overrides);
         const core = cfg.core;
         const lines = [
+          `Timezone: ${cfg.timezone}; refresh ${cfg.refreshMinutes} min.`,
           profileLine(core.personality),
           `Emotion model: Plutchik 8 independent intensities (${EMOTION_IDS.join(', ')}); each ∈(0,1), coexistence allowed; wheel coupling κ=${core.affect.coupling.toFixed(2)}.`,
           `Affect dynamics: coupling=${core.affect.coupling.toFixed(2)} · fast weight=${core.affect.fastWeight.toFixed(2)} · fast/slow ratio=${core.affect.fastRatio.toFixed(2)}/${core.affect.slowRatio.toFixed(1)} · gain=${core.affect.gain.toFixed(2)} · damp k=${core.affect.dampK.toFixed(2)} · drift/h=${core.affect.driftPerHour.toFixed(3)} · mood recovery=${core.affect.moodRecovery.toFixed(2)} · drift gain=${core.affect.driftGain.toFixed(2)}.`,
@@ -478,22 +497,23 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           const st = await store.get(agentId);
           const now = Date.now();
           const cfg = resolveForAgent(getConfig(), st.overrides);
-          const { localHour } = stepContext(cfg, now, st.scheduleItems);
+          const { localHour, plan, cueOnset, cueKey } = stepContext(cfg, now, st.scheduleItems);
           const result = advance({
             core: st.core, runtime: st.bridge ?? emptyBridgeRuntime(),
             config: cfg.core,
             inputs: [{ kind: 'affectDelta', at: now, deltas, source: 'self' }],
-            now, localHour,
+            now, localHour, plan, cueOnset, cueKey,
           });
           st.core = result.core;
           st.bridge = result.runtime;
-          const intensities = result.output.core.intensities;
-          const parts = EMOTION_IDS
-            .filter((id) => (intensities[id] ?? 0) >= 0.22)
-            .map((id) => `${EMOTION_NAMES[id]} ${Math.round(intensities[id] * 100)}%`);
-          const note = `Self-reported: ${parts.join(', ') || '(no noticeable change)'} (missing key ${String(params.deltas && typeof params.deltas === 'object' ? Object.keys(params.deltas).length : 0)} → applied ${result.output.core.applied})`;
+          // Report only what was actually applied. show the delta directions rather
+          // than re-reading a display threshold (which could say "no change" after
+          // reporting three accepted deltas) or leaking the raw-vs-applied key count.
+          const applied = Object.entries(deltas)
+            .map(([id, value]) => `${EMOTION_NAMES[id as keyof typeof EMOTION_NAMES]} ${value > 0 ? '+' : ''}${value}`)
+            .join(', ');
           await store.set(agentId, st);
-          return ok(`Recorded your inner state: ${result.output.core.applied} emotion(s) changed. ${note}`);
+          return ok(`Recorded your inner state: ${result.output.core.applied} emotion(s) changed (${applied}).`);
         });
       } catch (error) {
         return fail(`Could not record inner state: ${errText(error)}`);
@@ -501,5 +521,96 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
     },
   };
 
-  return [scheduleSet, scheduleQuery, eventSet, eventQuery, configSet, configQuery, stateReset, feel];
+  /* ---------------------------- psyche_relation */
+  const relation: AnyTool = {
+    name: 'psyche_relation',
+    description: TOOL_DESCRIPTIONS.relation,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['define', 'event', 'select', 'query', 'remove'] },
+        partnerId: { type: 'string' },
+        label: { type: 'string' },
+        model: { type: 'string', enum: ['communal', 'authority', 'equality', 'market'] },
+        anxiety: { type: 'number', minimum: 0, maximum: 1 },
+        avoidance: { type: 'number', minimum: 0, maximum: 1 },
+        event: { type: 'string', enum: ['support', 'presence', 'conflict', 'rejection', 'disclosure', 'affection'] },
+        intensity: { type: 'number', minimum: 0, maximum: 1 },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    async execute(_id, params) {
+      try {
+        const agentId = authorizedAgentId();
+        if (!agentId) return fail(NOT_WHITELISTED);
+        const action = String(params.action ?? '');
+        if (action === 'query') {
+          const agent = await agentFor();
+          if (!agent) return fail(NOT_WHITELISTED);
+          const rt = agent.state.bridge ?? emptyBridgeRuntime();
+          const rels = rt.relations ?? {};
+          const lines = [`Relations (${Object.keys(rels).length}), active: ${rt.activePartnerId ?? 'none'}:`];
+          for (const r of Object.values(rels)) {
+            lines.push(`- ${r.partnerId} [${r.label}] model=${r.model} anxiety=${r.orientation.anxiety.toFixed(2)} avoidance=${r.orientation.avoidance.toFixed(2)} closeness=${r.closeness.toFixed(2)} interactions=${r.interactions}`);
+          }
+          if (Object.keys(rels).length === 0) lines.push('(No partners declared yet.)');
+          return ok(lines.join('\n'));
+        }
+        if (!['define', 'event', 'select', 'remove'].includes(action)) {
+          return fail('action must be define, event, select, query or remove');
+        }
+        const partnerId = sanitizePartnerId(params.partnerId);
+        if (!partnerId) return fail('A valid partnerId is required (1-80 chars, not a prototype key)');
+
+        let input: PsycheInput;
+        if (action === 'define') {
+          input = {
+            kind: 'relationDefine', partnerId,
+            ...(typeof params.label === 'string' ? { label: params.label } : {}),
+            ...(isRelationalModel(params.model) ? { model: params.model } : {}),
+            ...(params.anxiety !== undefined ? { anxiety: Number(params.anxiety) } : {}),
+            ...(params.avoidance !== undefined ? { avoidance: Number(params.avoidance) } : {}),
+          };
+        } else if (action === 'event') {
+          if (!isRelationalEvent(params.event)) {
+            return fail('event must be support, presence, conflict, rejection, disclosure or affection');
+          }
+          input = {
+            kind: 'relationEvent', partnerId, type: params.event,
+            ...(params.intensity !== undefined ? { intensity: Number(params.intensity) } : {}),
+          };
+        } else if (action === 'select') {
+          input = { kind: 'relationSelect', partnerId };
+        } else {
+          input = { kind: 'relationRemove', partnerId };
+        }
+
+        // Every relational write goes through the single facade transition,
+        // exactly like psyche_feel. It never writes core state directly.
+        return store.withAgentLock(agentId, async () => {
+          const st = await store.get(agentId);
+          const now = Date.now();
+          const cfg = resolveForAgent(getConfig(), st.overrides);
+          const { localHour, plan, cueOnset, cueKey } = stepContext(cfg, now, st.scheduleItems);
+          const result = advance({
+            core: st.core, runtime: st.bridge ?? emptyBridgeRuntime(),
+            config: cfg.core, inputs: [input], now, localHour, plan, cueOnset, cueKey,
+          });
+          st.core = result.core;
+          st.bridge = result.runtime;
+          await store.set(agentId, st);
+          const summary = action === 'define' ? `Defined partner ${partnerId}.`
+            : action === 'event' ? `Recorded ${String(params.event)} from ${partnerId}.`
+            : action === 'select' ? `Now speaking with ${partnerId}.`
+            : `Forgot partner ${partnerId}.`;
+          return ok(summary);
+        });
+      } catch (error) {
+        return fail(`Relation operation failed: ${errText(error)}`);
+      }
+    },
+  };
+
+  return [scheduleSet, scheduleQuery, eventSet, eventQuery, configSet, configQuery, stateReset, feel, relation];
 }
