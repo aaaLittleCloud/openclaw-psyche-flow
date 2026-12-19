@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createTools } from '../src/tools.ts';
 import { AgentStateStore } from '../src/state-store.ts';
 import { resolveConfig } from '../src/config.ts';
-import { EMOTION_IDS, neutralLogits, sharesOf } from '../src/model/emotions.ts';
+import { EMOTION_IDS, logit } from '../src/core/index.ts';
 import { defaultAgentState } from '../src/state.ts';
 
 function memoryBackend(initial = new Map()) {
@@ -45,7 +45,7 @@ function runTool(f, name, params) {
   return run(f.byName(name), params);
 }
 
-test('createTools exposes exactly the eight 1.0 tools with descriptions', () => {
+test('createTools exposes exactly the eight 4.0 tools with descriptions', () => {
   const f = fixture();
   assert.deepEqual(f.tools.map((t) => t.name), [
     'psyche_schedule_set', 'psyche_schedule_query', 'psyche_event_set', 'psyche_event_query',
@@ -73,35 +73,41 @@ test('tools fail closed for a non-whitelisted agent', async () => {
   }
 });
 
-test('psyche_feel applies mood deltas through step() and auto-eases the opposite', async () => {
+test('psyche_feel applies mood deltas through the facade and auto-eases the opposite', async () => {
   const f = fixture();
   const before = await f.store.get('main');
-  assert.deepEqual(before.core.logits, neutralLogits());
-  const beforeShares = sharesOf(before.core.logits);
+  assert.equal(before.version, 4);
+  // Snapshot values: the store reuses the cached object, so capture scalars first.
+  const joyBefore = before.core.logits.joy;
+  const sadnessBefore = before.core.logits.sadness;
   const result = await runTool(f, 'psyche_feel', { deltas: { joy: 1 } });
   assert.equal(result.details.ok, true);
   const after = await f.store.get('main');
-  assert.ok(sharesOf(after.core.logits).joy > beforeShares.joy);
-  assert.ok(sharesOf(after.core.logits).sadness < beforeShares.sadness);
+  // joy logit lifted, sadness (opposite on wheel) suppressed
+  assert.ok(after.core.logits.joy > joyBefore);
+  assert.ok(after.core.logits.sadness < sadnessBefore);
 });
 
-test('psyche_feel rejects unknown ids, empty and >3 deltas', async () => {
+test('psyche_feel filters unknown ids and empty deltas; caps at 3 applied', async () => {
   const f = fixture();
   assert.equal((await runTool(f, 'psyche_feel', { deltas: { calm: 0.5 } })).details.ok, false);
   assert.equal((await runTool(f, 'psyche_feel', { deltas: { joy: 0 } })).details.ok, false);
+  // Four keys are accepted but only the strongest three are applied (core global cap).
   const four = Object.fromEntries(EMOTION_IDS.slice(0, 4).map((id) => [id, 0.5]));
-  assert.equal((await runTool(f, 'psyche_feel', { deltas: four })).details.ok, false);
+  const r = await runTool(f, 'psyche_feel', { deltas: four });
+  assert.equal(r.details.ok, true);
+  assert.match(r.content[0].text, /3 emotion\(s\) changed/);
 });
 
-test('psyche_config_set applies scalar writes through step() and validates inputs', async () => {
+test('psyche_config_set rejects direct state writes and applies personality overrides', async () => {
   const f = fixture();
-  assert.equal((await runTool(f, 'psyche_config_set', { patch: { sleepiness: 101 } })).details.ok, false);
-  const ok = await runTool(f, 'psyche_config_set', { patch: { sleepiness: 42, irritation: 10 } });
+  // Direct state writes are no longer a config field: rejected as unknown key.
+  assert.equal((await runTool(f, 'psyche_config_set', { patch: { sleepiness: 42 } })).details.ok, false);
+  const ok = await runTool(f, 'psyche_config_set', { patch: { personality: 'reactive', affect: { coupling: 0.3 } } });
   assert.equal(ok.details.ok, true);
   const s = await f.store.get('main');
-  assert.equal(s.core.S, 42);
-  assert.equal(s.core.irritation, 10);
-  assert.equal((await runTool(f, 'psyche_config_set', { patch: { emotions: {} } })).details.ok, false);
+  assert.equal(s.overrides.personality, 'reactive');
+  assert.equal(s.overrides.affect.coupling, 0.3);
 });
 
 test('psyche_config_set rejects an unknown emotion id in dynamics', async () => {
@@ -111,13 +117,14 @@ test('psyche_config_set rejects an unknown emotion id in dynamics', async () => 
   assert.match(r.content[0].text, /dynamics key/);
 });
 
-test('psyche_config_query reports the 1.0 model and resolved rates', async () => {
+test('psyche_config_query reports the core model and resolved rates', async () => {
   const f = fixture();
   const r = await runTool(f, 'psyche_config_query');
   assert.equal(r.details.ok, true);
   const text = r.content[0].text;
   assert.match(text, /Plutchik 8/);
-  assert.match(text, /circadian/);
+  assert.match(text, /Big Five/i);
+  assert.match(text, /tauWake/);
   assert.match(text, /Friction/);
   assert.equal(text.includes('disgustCfg'), false);
 });
@@ -169,11 +176,15 @@ test('psyche_event_set rejects an unknown emotion id', async () => {
 
 test('psyche_state_reset scopes work and never mutate unrelated fields', async () => {
   const f = fixture();
-  await runTool(f, 'psyche_config_set', { patch: { sleepiness: 60, irritation: 20 } });
+  // Seed S and friction directly (reset only clears them).
+  const st = await f.store.get('main');
+  st.core.S = 60;
+  st.core.friction = 20;
+  await f.store.set('main', st);
   const r = await runTool(f, 'psyche_state_reset', { scope: 'irritation' });
   assert.equal(r.details.ok, true);
   const s = await f.store.get('main');
-  assert.equal(s.core.irritation, 0);
+  assert.equal(s.core.friction, 0);
   assert.equal(s.core.S, 60, 'sleepiness untouched');
   const all = await runTool(f, 'psyche_state_reset', { scope: 'all' });
   assert.equal(all.details.ok, true);

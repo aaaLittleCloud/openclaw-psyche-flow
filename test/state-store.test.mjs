@@ -28,7 +28,7 @@ test('get caches state and falls back to defaults on a missing record', async ()
   const store = new AgentStateStore(backend);
   const first = await store.get('main');
   assert.equal(first.agentId, 'main');
-  assert.equal(first.version, 2);
+  assert.equal(first.version, 4);
   await store.get('main');
   assert.equal(backend.writes.length, 0, 'default state is not persisted');
 });
@@ -38,6 +38,7 @@ test('get uses template defaults supplied by the callback', async () => {
   const store = new AgentStateStore(backend, () => resolveConfigWithSleepiness(37));
   const s = await store.get('main');
   assert.equal(s.core.S, 37);
+  assert.equal(s.version, 4);
 });
 
 function resolveConfigWithSleepiness(v) {

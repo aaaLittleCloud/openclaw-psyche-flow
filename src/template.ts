@@ -1,35 +1,37 @@
 /**
- * PsycheFlow 1.0 — global config + master schedule persistence.
+ * PsycheFlow 4.0 — global config + master schedule persistence.
  *
- * The template is "the shared default for new agents", persisted in its own namespace so tool edits survive
- * restarts. Config has one source: admin-set openclaw.json fields win over the persisted template, and the
- * effective merged value is what config_query reports — no silent discarding. The master schedule lives in
- * its own namespace so a global schedule write never rewrites the rest of the template.
+ * The template persists the RAw model fields (personality / dynamics / affect /
+ * sleep / friction) extracted from the resolved core config, so tool edits survive
+ * restarts. The resolved CoreConfig is always RE-DERIVED via resolveConfig — it is
+ * never persisted as a second source of truth.
  */
 import { resolveConfig, type ResolvedConfig } from './config.js';
 import { sanitizeScheduleItems, type ScheduleItem } from './schedule.js';
 import type { KeyedStoreBackend } from './state-store.js';
 import { noopLog, type Logger } from './log.js';
 
-/** Persistable global config subset (tool-editable fields that survive restarts). */
 export type TemplateState = Record<string, unknown>;
 
-/** Fields persisted in the global template. Admin switches (whitelist/allSessions/injectionMode) stay in openclaw.json. */
+/** Fields persisted in the global template. Admin switches stay in openclaw.json. */
 export const TEMPLATE_FIELD_KEYS = [
-  'persona', 'timezone', 'refreshMinutes', 'dynamics', 'sleepinessCfg', 'irritationCfg',
-  'initialSleepiness', 'randomEventsEnabled', 'randomEvents', 'voiceOutput', 'stickersOutput',
+  'personality', 'dynamics', 'affect', 'sleep', 'friction',
+  'timezone', 'refreshMinutes', 'initialSleepiness',
+  'randomEventsEnabled', 'randomEvents', 'voiceOutput', 'stickersOutput',
 ] as const;
 
-/** Extract the persistable fields from ResolvedConfig. */
+/** Extract persistable fields from ResolvedConfig (model fields from the core). */
 export function templateFromConfig(cfg: ResolvedConfig): TemplateState {
+  const core = cfg.core;
   return {
-    version: 2,
-    persona: cfg.persona,
+    version: 3,
+    personality: core.personality,
+    dynamics: core.dynamics,
+    affect: core.affect,
+    sleep: core.sleep,
+    friction: core.friction,
     timezone: cfg.timezone,
     refreshMinutes: cfg.refreshMinutes,
-    dynamics: cfg.dynamics,
-    sleepinessCfg: cfg.sleepinessCfg,
-    irritationCfg: cfg.irritationCfg,
     initialSleepiness: cfg.initialSleepiness,
     randomEventsEnabled: cfg.randomEventsEnabled,
     randomEvents: cfg.randomEvents,
@@ -38,7 +40,6 @@ export function templateFromConfig(cfg: ResolvedConfig): TemplateState {
   };
 }
 
-/** Persisted global master schedule. */
 export interface ScheduleState { version: 2; items: ScheduleItem[]; }
 
 export function scheduleFromConfig(cfg: ResolvedConfig): ScheduleState {
@@ -52,7 +53,6 @@ export function sanitizeScheduleState(raw: unknown): ScheduleState | null {
   return null;
 }
 
-/** Sanitize a persisted template by running it through the one config resolver. */
 export function sanitizeTemplateState(raw: unknown): TemplateState | null {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     return templateFromConfig(resolveConfig(raw));
@@ -60,15 +60,16 @@ export function sanitizeTemplateState(raw: unknown): TemplateState | null {
   return null;
 }
 
-/** Merge admin config, a persisted template and a persisted schedule into one raw config source. */
+/** Merge admin config, a persisted template and a persisted schedule into one raw source. */
 export function mergeTemplateConfig(
   pluginRaw: Record<string, unknown>,
   persisted: TemplateState | null,
   persistedSchedule: ScheduleState | null,
 ): Record<string, unknown> {
-  // An admin-set persona replaces the whole temperament bundle; stale template groups must not win.
-  const base = 'persona' in pluginRaw && persisted
-    ? (({ dynamics, sleepinessCfg, irritationCfg, ...rest }) => rest)(persisted)
+  // An admin-set personality replaces the whole model bundle; stale template groups must not win.
+  const modelKeys = ['dynamics', 'affect', 'sleep', 'friction'];
+  const base = 'personality' in pluginRaw && persisted
+    ? Object.fromEntries(Object.entries(persisted).filter(([k]) => !modelKeys.includes(k)))
     : persisted ?? {};
   const merged: Record<string, unknown> = { ...base, ...pluginRaw };
   if (!('scheduleItems' in merged) && persistedSchedule) merged.scheduleItems = persistedSchedule.items;

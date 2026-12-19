@@ -1,7 +1,7 @@
 {
   "id": "psyche-flow",
   "name": "PsycheFlow",
-  "description": "Living inner state for OpenClaw agents: Plutchik emotions in logit space, two-process sleepiness, an independent friction scalar, a daily schedule and cron events, injected each turn and driven by eight model tools.",
+  "description": "Living inner state for OpenClaw agents: scientifically grounded Plutchik emotions, two-process sleepiness, friction, a schedule and cron events. A thin bridge translates every host input into one core event stream.",
   "categories": ["other"],
   "contracts": {
     "tools": [
@@ -48,7 +48,7 @@
         "type": "string",
         "enum": ["lean", "standard", "max"],
         "default": "standard",
-        "description": "Global prompt tier: lean (bare rules, 1200-char ceiling) / standard (balanced wording, 2400) / max (full interpretation guidance, 6000). The ceiling is only a backstop; wording differs by tier. Agents cannot change it."
+        "description": "Global prompt tier: lean (bare rules, 1200-char ceiling) / standard (balanced wording, 2400) / max (full interpretation guidance, 6000)."
       },
       "refreshMinutes": {
         "type": "integer",
@@ -56,16 +56,21 @@
         "maximum": 60,
         "description": "Time-label rounding granularity in minutes."
       },
-      "persona": {
-        "type": "string",
-        "enum": ["balanced", "sanguine", "melancholic", "choleric", "phlegmatic"],
-        "default": "balanced",
-        "description": "Named temperament preset. Expands into dynamics, sleepinessCfg and irritationCfg; explicit values of those fields override the preset. balanced is the flat neutral baseline."
+      "personality": {
+        "description": "Big Five personality: a named profile or a five-dimension vector. Replaces the old four-humour persona.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": ["balanced", "resilient", "reactive", "steady", "sensitive"],
+            "default": "balanced"
+          },
+          { "$ref": "#/definitions/bigFive" }
+        ]
       },
       "dynamics": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Per-emotion baseline share and decay half-life. Baselines are normalized to sum to 1. Keys are the eight Plutchik primaries; omitted keys keep the persona's values.",
+        "description": "Per-emotion resting intensity and characteristic half-life. Intensities are independent (not normalized to sum to 1). Keys are the eight Plutchik primaries; omitted keys keep the profile's values.",
         "properties": {
           "joy": { "$ref": "#/definitions/emotionDynamics" },
           "trust": { "$ref": "#/definitions/emotionDynamics" },
@@ -77,30 +82,44 @@
           "anticipation": { "$ref": "#/definitions/emotionDynamics" }
         }
       },
-      "sleepinessCfg": {
+      "affect": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Two-process sleepiness: output fatigue rates plus circadian contribution and baseline wake pressure.",
+        "description": "Affect dynamics from the scientific core: wheel coupling, biphasic fast/slow split, tanh damping and mood-drift terms. Explicit fields override the profile.",
         "properties": {
-          "drainPerChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness points per typed character (0..1); voice text is billed only as voice." },
-          "voiceDrainPerChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sleepiness points per spoken character (0..1); replaces typed-text billing." },
-          "stickerDrainPerItem": { "type": "number", "minimum": 0, "maximum": 20, "description": "Sleepiness points per sticker item (0..20)." },
-          "mediaDrainPerItem": { "type": "number", "minimum": 0, "maximum": 20, "description": "Sleepiness points per other media item — image/file/video (0..20)." },
-          "circadianAmplitude": { "type": "number", "minimum": 0, "maximum": 30, "description": "Circadian sleepiness amplitude in points (0..30, default 8)." },
-          "circadianPeakHour": { "type": "integer", "minimum": 0, "maximum": 23, "description": "Local hour at which circadian sleepiness peaks (default 4)." },
-          "baselinePressureRate": { "type": "number", "minimum": 0, "maximum": 1, "description": "Homeostatic pressure rate per awake hour with no active slot (0..1, default 0.05)." }
+          "coupling": { "type": "number", "minimum": 0, "maximum": 1, "description": "Wheel-coupling scale for the off-diagonal cos(theta_i-theta_j) kernel (0 = independent, 1 = full Plutchik structure)." },
+          "fastWeight": { "type": "number", "minimum": 0, "maximum": 1, "description": "Fraction of an impulse routed to the fast onset phase." },
+          "fastRatio": { "type": "number", "minimum": 0.01, "maximum": 1, "description": "Fast half-life multiplier on the emotion half-life (<1)." },
+          "slowRatio": { "type": "number", "minimum": 1, "maximum": 20, "description": "Slow half-life multiplier on the emotion half-life (>1)." },
+          "gain": { "type": "number", "minimum": 0.1, "maximum": 4, "description": "Logit shift per fully damped impulse." },
+          "dampK": { "type": "number", "minimum": 0.5, "maximum": 6, "description": "tanh damping coefficient for impulses." },
+          "driftPerHour": { "type": "number", "minimum": 0, "maximum": 10, "description": "Linear mood-decline slope per quiet hour (Jangraw 2023)." },
+          "moodRecovery": { "type": "number", "minimum": 0, "maximum": 2, "description": "Signed valence drive's pull on mood drift." },
+          "driftGain": { "type": "number", "minimum": 0, "maximum": 4, "description": "Read-out gain of mood drift on valence (separate from impulse gain)." }
         }
       },
-      "irritationCfg": {
+      "sleep": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Independent friction scalar, accrued by output and never written into the emotion distribution. Disgust remains a pure emotion.",
+        "description": "Two-process sleep model: homeostatic time constants, circadian alerting, and output fatigue rates.",
         "properties": {
-          "textPerChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Friction points per typed character (0..1); voice text is billed only as voice." },
-          "voicePerChar": { "type": "number", "minimum": 0, "maximum": 1, "description": "Friction points per spoken character (0..1); replaces typed-text billing." },
-          "stickerPerItem": { "type": "number", "minimum": 0, "maximum": 20, "description": "Friction points per sticker item (0..20)." },
-          "mediaPerItem": { "type": "number", "minimum": 0, "maximum": 20, "description": "Friction points per other media item — image/file/video (0..20)." },
-          "halfLifeHours": { "type": "number", "minimum": 0.1, "maximum": 720, "description": "Friction decay half-life in hours (default 4.5)." }
+          "ceiling": { "type": "number", "minimum": 1, "maximum": 1000, "description": "Homeostatic upper asymptote S-infinity (default 100)." },
+          "floor": { "type": "number", "minimum": 0, "maximum": 1000, "description": "Homeostatic lower asymptote S0 (default 0)." },
+          "tauWake": { "type": "number", "minimum": 0.1, "maximum": 720, "description": "Awake time constant in hours (Daan 1984: 18.2)." },
+          "tauSleep": { "type": "number", "minimum": 0.1, "maximum": 720, "description": "Sleep time constant in hours (Daan 1984: 4.2)." },
+          "circadianAmplitude": { "type": "number", "minimum": 0, "maximum": 50, "description": "Circadian alerting amplitude in pressure points (default 8)." },
+          "alertPeakHour": { "type": "number", "minimum": 0, "maximum": 23.999, "description": "Local hour of circadian ALERTING peak; sleepiness troughs 12h later (default 17)." },
+          "fatigueRates": { "$ref": "#/definitions/fatigueRates" }
+        }
+      },
+      "friction": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Independent friction scalar, accrued by output and never written into the emotion distribution.",
+        "properties": {
+          "halfLifeHours": { "type": "number", "minimum": 0.02, "maximum": 720, "description": "Friction decay half-life in hours (default 4.5)." },
+          "saturationScale": { "type": "number", "minimum": 1, "maximum": 1000, "description": "Saturation scale in points (default 100)." },
+          "rates": { "$ref": "#/definitions/fatigueRates" }
         }
       },
       "initialSleepiness": {
@@ -130,7 +149,7 @@
               "type": "object",
               "additionalProperties": false,
               "maxProperties": 3,
-              "description": "At most 3 emotions (same limit as psyche_feel), each -1..1. Opposite emotion is shifted the other way automatically.",
+              "description": "At most 3 emotions, each -1..1. Submitted as an affectDelta input to the bridge; the core applies wheel coupling.",
               "properties": {
                 "joy": { "$ref": "#/definitions/delta" },
                 "trust": { "$ref": "#/definitions/delta" },
@@ -142,7 +161,7 @@
                 "anticipation": { "$ref": "#/definitions/delta" }
               }
             },
-            "sleepinessDelta": { "type": "number", "minimum": -100, "maximum": 100, "description": "One-shot change on hit; negative = more awake." }
+            "sleepinessDelta": { "type": "number", "minimum": -100, "maximum": 100, "description": "One-shot homeostatic dose on hit; negative = recovery (wake cue). Positive values are saturating doses." }
           },
           "required": ["name", "text", "cron"]
         }
@@ -161,9 +180,9 @@
             "start": { "type": "string" },
             "end": { "type": "string" },
             "note": { "type": "string" },
-            "sleepinessRate": { "type": "number", "minimum": -1, "maximum": 1, "description": "Required signed rate /hour: negative → 0, positive → 100, 0 holds." },
-            "voiceGain": { "type": "number", "minimum": 0, "maximum": 2, "description": "Voice tendency multiplier while active (0..2, default 1)." },
-            "stickerGain": { "type": "number", "minimum": 0, "maximum": 2, "description": "Sticker tendency multiplier while active (0..2, default 1)." }
+            "sleepinessRate": { "type": "number", "minimum": -1, "maximum": 1, "description": "Legacy scheduling hint; a title containing 'sleep' maps to the sleep target mode." },
+            "voiceGain": { "type": "number", "minimum": 0, "maximum": 2, "description": "Voice tendency multiplier while active (0..2, default 1), rendering-only." },
+            "stickerGain": { "type": "number", "minimum": 0, "maximum": 2, "description": "Sticker tendency multiplier while active (0..2, default 1), rendering-only." }
           },
           "required": ["title", "start", "end", "sleepinessRate"],
           "oneOf": [
@@ -175,12 +194,35 @@
     },
     "definitions": {
       "delta": { "type": "number", "minimum": -1, "maximum": 1 },
+      "bigFive": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Big Five dimensions in -1..1 (standardized direction).",
+        "properties": {
+          "openness": { "type": "number", "minimum": -1, "maximum": 1 },
+          "conscientiousness": { "type": "number", "minimum": -1, "maximum": 1 },
+          "extraversion": { "type": "number", "minimum": -1, "maximum": 1 },
+          "agreeableness": { "type": "number", "minimum": -1, "maximum": 1 },
+          "neuroticism": { "type": "number", "minimum": -1, "maximum": 1 }
+        }
+      },
+      "fatigueRates": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Dose per output unit.",
+        "properties": {
+          "textPerChar": { "type": "number", "minimum": 0, "maximum": 10 },
+          "voicePerChar": { "type": "number", "minimum": 0, "maximum": 10 },
+          "stickerPerItem": { "type": "number", "minimum": 0, "maximum": 100 },
+          "mediaPerItem": { "type": "number", "minimum": 0, "maximum": 100 }
+        }
+      },
       "emotionDynamics": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "baseline": { "type": "number", "minimum": 0.001, "maximum": 1, "description": "Baseline share in (0,1); normalized across all eight." },
-          "halfLifeHours": { "type": "number", "minimum": 0.1, "maximum": 720, "description": "Decay half-life in hours." }
+          "baseline": { "type": "number", "minimum": 0.001, "maximum": 0.999, "description": "Resting intensity in (0,1); independent, not normalized across emotions." },
+          "halfLifeHours": { "type": "number", "minimum": 0.02, "maximum": 720, "description": "Characteristic slow half-life in hours; scales both decay phases." }
         }
       }
     }

@@ -1,9 +1,10 @@
 /**
- * PsycheFlow 1.0 — eight model tools (pure JSON Schema + async execute, never throw).
+ * PsycheFlow 4.0 — eight model tools (pure JSON Schema + async execute, never throw).
  *
- * Identity comes from the host's trusted toolContext, never from model params. Every write goes through
- * the per-agent lock and the same step() operator the hooks use, so a tool edit can never interleave with
- * an accrual. All model-facing strings live in messages.ts.
+ * Identity comes from the host's trusted toolContext, never from model params.
+ * EVERY state write goes through the bridge facade's single advance() under the
+ * per-agent lock — a tool can no longer mutate core state directly. The
+ * "modification" tools submit PsycheInput to the facade like any other source.
  */
 import crypto from 'node:crypto';
 import { applySchedule, formatScheduleText, validateEntry } from './schedule.js';
@@ -11,12 +12,11 @@ import {
   sanitizeEvents, validateEventGroups, validateEventEntry,
   type RandomEvent,
 } from './events.js';
-import { EMOTION_IDS, EMOTION_NAMES, sharesOf } from './model/emotions.js';
-import { personaLine } from './model/personas.js';
+import { EMOTION_IDS, EMOTION_NAMES, profileLine } from './core/index.js';
 import { validateConfigPatch } from './config-patch.js';
 import { INJECTION_LIMITS, resolveConfig, resolveForAgent, type ResolvedConfig } from './config.js';
 import { defaultAgentState } from './state.js';
-import { step } from './model/step.js';
+import { advance, emptyBridgeRuntime, cleanDeltas } from './bridge/index.js';
 import { stepContext } from './step-context.js';
 import { TOOL_DESCRIPTIONS } from './messages.js';
 import type { AgentState, AgentOverrides } from './types.js';
@@ -130,7 +130,6 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
               start: { type: 'string' },
               end: { type: 'string' },
               note: { type: 'string' },
-              sleepinessRate: { type: 'number', minimum: -1, maximum: 1 },
               voiceGain: { type: 'number', minimum: 0, maximum: 2 },
               stickerGain: { type: 'number', minimum: 0, maximum: 2 },
             },
@@ -142,34 +141,34 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
     },
     async execute(_id, params) {
       try {
-      const cfg = getConfig();
-      const agentId = authorizedAgentId();
-      if (!agentId) return fail(NOT_WHITELISTED);
-      const action = String(params.action ?? '');
-      if (action !== 'add' && action !== 'update' && action !== 'remove') return fail('action must be add, update or remove');
-      const { entries, error } = parseEntryList(params);
-      if (error) return fail(error);
-      const scope = params.scope === 'global' ? 'global' : 'agent';
-      if (scope === 'global') {
-        const v = validateScheduleEntries(entries, action, cfg.timezone);
-        if (v.error) return fail(v.error);
-        const result = applySchedule(cfg.scheduleItems, action, v.cleaned);
-        setSchedule(result.items);
-        const idNote = result.ids.length > 0 ? `; ids: ${result.ids.join(', ')}` : '';
-        return ok(`Wrote the global schedule: ${result.changed} changed${idNote}${result.errors.length > 0 ? `; ${result.errors.join('; ')}` : ''}`);
+        const cfg = getConfig();
+        const agentId = authorizedAgentId();
+        if (!agentId) return fail(NOT_WHITELISTED);
+        const action = String(params.action ?? '');
+        if (action !== 'add' && action !== 'update' && action !== 'remove') return fail('action must be add, update or remove');
+        const { entries, error } = parseEntryList(params);
+        if (error) return fail(error);
+        const scope = params.scope === 'global' ? 'global' : 'agent';
+        if (scope === 'global') {
+          const v = validateScheduleEntries(entries, action, cfg.timezone);
+          if (v.error) return fail(v.error);
+          const result = applySchedule(cfg.scheduleItems, action, v.cleaned);
+          setSchedule(result.items);
+          const idNote = result.ids.length > 0 ? `; ids: ${result.ids.join(', ')}` : '';
+          return ok(`Wrote the global schedule: ${result.changed} changed${idNote}${result.errors.length > 0 ? `; ${result.errors.join('; ')}` : ''}`);
+        }
+        return store.mutate(agentId, (s) => {
+          const tz = resolveForAgent(cfg, s.overrides).timezone;
+          const v = validateScheduleEntries(entries, action, tz);
+          if (v.error) return fail(v.error);
+          const result = applySchedule(s.scheduleItems, action, v.cleaned);
+          s.scheduleItems = result.items;
+          const idNote = result.ids.length > 0 ? `; ids: ${result.ids.join(', ')}` : '';
+          return ok(`Wrote this agent's schedule: ${result.changed} changed${idNote}${result.errors.length > 0 ? `; ${result.errors.join('; ')}` : ''}`);
+        });
+      } catch (error) {
+        return fail(`Operation failed: ${errText(error)}`);
       }
-      return store.mutate(agentId, (s) => {
-        const tz = resolveForAgent(cfg, s.overrides).timezone;
-        const v = validateScheduleEntries(entries, action, tz);
-        if (v.error) return fail(v.error);
-        const result = applySchedule(s.scheduleItems, action, v.cleaned);
-        s.scheduleItems = result.items;
-        const idNote = result.ids.length > 0 ? `; ids: ${result.ids.join(', ')}` : '';
-        return ok(`Wrote this agent's schedule: ${result.changed} changed${idNote}${result.errors.length > 0 ? `; ${result.errors.join('; ')}` : ''}`);
-      });
-    } catch (error) {
-      return fail(`Operation failed: ${errText(error)}`);
-    }
     },
   };
 
@@ -348,10 +347,23 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         const scope = params.scope === 'global' ? 'global' : 'agent';
 
         if (scope === 'global') {
-          const agentOnly = ['sleepiness', 'irritation', 'voiceOutput', 'stickersOutput'];
+          const agentOnly = ['voiceOutput', 'stickersOutput'];
           const skipped = agentOnly.filter((k) => { const has = k in filtered; if (has) delete filtered[k]; return has; });
           const updated = Object.keys(filtered);
-          if (updated.length > 0) setConfig(resolveConfig({ ...cfg, ...filtered }));
+          if (updated.length > 0) {
+            // Re-resolve from a raw view: the resolved core is expanded onto
+            // top-level model fields so a partial patch does not reset the model.
+            const rawView = {
+              ...cfg,
+              personality: cfg.core.personality,
+              dynamics: cfg.core.dynamics,
+              affect: cfg.core.affect,
+              sleep: cfg.core.sleep,
+              friction: cfg.core.friction,
+              ...filtered,
+            };
+            setConfig(resolveConfig(rawView));
+          }
           const skippedNote = skipped.length > 0 ? `; only apply to the current agent (use scope=agent): ${skipped.join(', ')}` : '';
           const ignoredNote = ignored.length > 0 ? `; ignored unknown keys: ${ignored.join(', ')}` : '';
           return ok(`Updated global defaults: ${updated.join(', ') || '(none)'}${skippedNote}${ignoredNote}`);
@@ -359,28 +371,17 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
 
         return store.mutate(agentId, (st) => {
           const o: AgentOverrides = { ...st.overrides };
-          if ('persona' in filtered) o.persona = filtered.persona as AgentOverrides['persona'];
+          if ('personality' in filtered) o.personality = filtered.personality;
           if ('timezone' in filtered) o.timezone = String(filtered.timezone).trim();
           if ('refreshMinutes' in filtered) o.refreshMinutes = Math.round(Number(filtered.refreshMinutes));
           if ('randomEventsEnabled' in filtered) o.randomEventsEnabled = Boolean(filtered.randomEventsEnabled);
           if ('randomEvents' in filtered) o.randomEvents = filtered.randomEvents as RandomEvent[];
-          if ('dynamics' in filtered) o.dynamics = resolveConfig({ ...cfg, dynamics: filtered.dynamics }).dynamics;
-          if ('sleepinessCfg' in filtered) o.sleepinessCfg = resolveConfig({ ...cfg, sleepinessCfg: filtered.sleepinessCfg }).sleepinessCfg;
-          if ('irritationCfg' in filtered) o.irritationCfg = resolveConfig({ ...cfg, irritationCfg: filtered.irritationCfg }).irritationCfg;
+          for (const key of ['dynamics', 'affect', 'sleep', 'friction'] as const) {
+            if (key in filtered) (o as Record<string, unknown>)[key] = filtered[key];
+          }
           if ('voiceOutput' in filtered) o.voiceOutput = Boolean(filtered.voiceOutput);
           if ('stickersOutput' in filtered) o.stickersOutput = Boolean(filtered.stickersOutput);
           st.overrides = o;
-          // Direct scalar writes go through the same step() operator as every other state change.
-          if ('sleepiness' in filtered || 'irritation' in filtered) {
-            const now = Date.now();
-            const effective = resolveForAgent(cfg, o);
-            const { env } = stepContext(effective, now);
-            const r = step(st.core, now, env, {
-              setS: 'sleepiness' in filtered ? Number(filtered.sleepiness) : undefined,
-              setIrritation: 'irritation' in filtered ? Number(filtered.irritation) : undefined,
-            });
-            st.core = r.state;
-          }
           const ignoredNote = ignored.length > 0 ? `; ignored unknown keys: ${ignored.join(', ')}` : '';
           return ok(`Updated this agent's settings: ${Object.keys(filtered).join(', ')}${ignoredNote}`);
         });
@@ -400,13 +401,14 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
         const agent = await agentFor();
         if (!agent) return fail(NOT_WHITELISTED);
         const cfg = resolveForAgent(getConfig(), agent.state.overrides);
-        const d = cfg.dynamics;
+        const core = cfg.core;
         const lines = [
-          personaLine(cfg.persona),
-          `Emotion model: Plutchik 8 (${EMOTION_IDS.join(', ')}); opposite pairs ease each other automatically.`,
-          `Emotion baselines/half-lives: ${EMOTION_IDS.map((id) => `${id} b=${d[id].baseline.toFixed(3)} h=${d[id].halfLifeHours}h`).join('; ')}`,
-          `Sleepiness: text +${cfg.sleepinessCfg.drainPerChar}/char; voice +${cfg.sleepinessCfg.voiceDrainPerChar}/char; sticker +${cfg.sleepinessCfg.stickerDrainPerItem}/item; media +${cfg.sleepinessCfg.mediaDrainPerItem}/item; circadian ±${cfg.sleepinessCfg.circadianAmplitude} peaking ${cfg.sleepinessCfg.circadianPeakHour}:00; baseline pressure ${cfg.sleepinessCfg.baselinePressureRate}/h`,
-          `Friction: text +${cfg.irritationCfg.textPerChar}/char; voice +${cfg.irritationCfg.voicePerChar}/char; sticker +${cfg.irritationCfg.stickerPerItem}/item; media +${cfg.irritationCfg.mediaPerItem}/item; half-life ${cfg.irritationCfg.halfLifeHours}h`,
+          profileLine(core.personality),
+          `Emotion model: Plutchik 8 independent intensities (${EMOTION_IDS.join(', ')}); each ∈(0,1), coexistence allowed; wheel coupling κ=${core.affect.coupling.toFixed(2)}.`,
+          `Affect dynamics: coupling=${core.affect.coupling.toFixed(2)} · fast weight=${core.affect.fastWeight.toFixed(2)} · fast/slow ratio=${core.affect.fastRatio.toFixed(2)}/${core.affect.slowRatio.toFixed(1)} · gain=${core.affect.gain.toFixed(2)} · damp k=${core.affect.dampK.toFixed(2)} · drift/h=${core.affect.driftPerHour.toFixed(3)} · mood recovery=${core.affect.moodRecovery.toFixed(2)} · drift gain=${core.affect.driftGain.toFixed(2)}.`,
+          `Emotion baselines/half-lives: ${EMOTION_IDS.map((id) => `${id} b=${core.dynamics[id].baseline.toFixed(3)} h=${core.dynamics[id].halfLifeHours}h`).join('; ')}`,
+          `Sleep (two-process): tauWake=${core.sleep.tauWake}h · tauSleep=${core.sleep.tauSleep}h · S∈[${core.sleep.floor},${core.sleep.ceiling}] · circadian ±${core.sleep.circadianAmplitude} · alert peak ${core.sleep.alertPeakHour.toFixed(2)}h · fatigue text ${core.sleep.fatigueRates.textPerChar}/char, voice ${core.sleep.fatigueRates.voicePerChar}/char`,
+          `Friction: half-life ${core.friction.halfLifeHours}h · saturation ${core.friction.saturationScale} · text ${core.friction.rates.textPerChar}/char, voice ${core.friction.rates.voicePerChar}/char`,
           `Random events: ${cfg.randomEventsEnabled ? 'on' : 'off'}, ${cfg.randomEvents.length} total`,
           `Voice output: ${cfg.voiceOutput ? 'on' : 'off'}; sticker output: ${cfg.stickersOutput ? 'on' : 'off'}`,
           `Injection mode: ${cfg.injectionMode} (${INJECTION_LIMITS[cfg.injectionMode]} chars)`,
@@ -439,9 +441,9 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
           const st = await store.get(agentId);
           const fresh = defaultAgentState(agentId, cfg);
           if (scope === 'all') { await store.set(agentId, fresh); return ok("Reset this agent's full state to template initial values."); }
-          if (scope === 'emotions') st.core = { ...st.core, logits: fresh.core.logits, updatedAt: Date.now() };
-          else if (scope === 'sleepiness') st.core = { ...st.core, S: fresh.core.S, sleepinessAt: Date.now() };
-          else if (scope === 'irritation') st.core = { ...st.core, irritation: 0, irritationAt: Date.now() };
+          if (scope === 'emotions') st.core = { ...st.core, logits: fresh.core.logits, slow: fresh.core.slow, drift: 0, affectAt: Date.now() };
+          else if (scope === 'sleepiness') st.core = { ...st.core, S: fresh.core.S, sleepAt: Date.now() };
+          else if (scope === 'irritation') st.core = { ...st.core, friction: 0, frictionAt: Date.now() };
           else if (scope === 'schedule') st.scheduleItems = [];
           else if (scope === 'events') { st.activeEffects = []; st.eventLastHit = {}; st.eventLastMinute = {}; }
           else if (scope === 'config') st.overrides = {};
@@ -461,7 +463,7 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
     parameters: {
       type: 'object',
       properties: {
-        deltas: { type: 'object', additionalProperties: false, maxProperties: 3, description: 'Changed emotions only, each −1..1 (+ = stronger); at most 3 keys.', properties: emotionSchema },
+        deltas: { type: 'object', additionalProperties: false, maxProperties: 3, description: 'Changed emotions only, each -1..1 (+ = stronger); at most 3 keys.', properties: emotionSchema },
       },
       required: ['deltas'],
       additionalProperties: false,
@@ -470,30 +472,28 @@ export function createTools(deps: ToolDeps, ctx: AgentContextLike): AnyTool[] {
       try {
         const agentId = authorizedAgentId();
         if (!agentId) return fail(NOT_WHITELISTED);
-        const deltas = params.deltas;
-        if (!deltas || typeof deltas !== 'object' || Array.isArray(deltas)) return fail('Provide deltas as an object of changed emotions');
-        const entries = Object.entries(deltas as Record<string, unknown>);
-        if (entries.length > 3) return fail('Provide at most 3 emotion deltas');
-        for (const [k, v] of entries) {
-          if (!(EMOTION_IDS as readonly string[]).includes(k)) return fail(`Unknown emotion "${k}"`);
-          if (typeof v !== 'number' || !Number.isFinite(v) || v < -1 || v > 1) return fail(`Invalid delta for ${k}: expected a number in -1..1`);
-        }
-        const keys = entries.filter(([, v]) => Number(v) !== 0);
-        if (keys.length === 0) return fail('Provide at least one non-zero emotion delta');
+        const deltas = cleanDeltas(params.deltas);
+        if (Object.keys(deltas).length === 0) return fail('Provide at least one non-zero emotion delta (known emotion, -1..1)');
         return store.withAgentLock(agentId, async () => {
           const st = await store.get(agentId);
           const now = Date.now();
           const cfg = resolveForAgent(getConfig(), st.overrides);
-          const { env } = stepContext(cfg, now);
-          const result = step(st.core, now, env, { mood: deltas });
-          st.core = result.state;
-          const shares = sharesOf(st.core.logits);
+          const { localHour } = stepContext(cfg, now, st.scheduleItems);
+          const result = advance({
+            core: st.core, runtime: st.bridge ?? emptyBridgeRuntime(),
+            config: cfg.core,
+            inputs: [{ kind: 'affectDelta', at: now, deltas, source: 'self' }],
+            now, localHour,
+          });
+          st.core = result.core;
+          st.bridge = result.runtime;
+          const intensities = result.output.core.intensities;
           const parts = EMOTION_IDS
-            .filter((id) => shares[id] >= 0.05)
-            .map((id) => `${EMOTION_NAMES[id]} ${Math.round(shares[id] * 100)}%`);
-          const note = `Self-reported: ${parts.join(', ') || '(no noticeable change)'}${result.ignored > 0 ? ` (${result.ignored} ignored, limit 3)` : ''}`;
+            .filter((id) => (intensities[id] ?? 0) >= 0.22)
+            .map((id) => `${EMOTION_NAMES[id]} ${Math.round(intensities[id] * 100)}%`);
+          const note = `Self-reported: ${parts.join(', ') || '(no noticeable change)'} (missing key ${String(params.deltas && typeof params.deltas === 'object' ? Object.keys(params.deltas).length : 0)} → applied ${result.output.core.applied})`;
           await store.set(agentId, st);
-          return ok(`Recorded your inner state: ${result.applied} emotion(s) changed. ${note}`);
+          return ok(`Recorded your inner state: ${result.output.core.applied} emotion(s) changed. ${note}`);
         });
       } catch (error) {
         return fail(`Could not record inner state: ${errText(error)}`);

@@ -24,18 +24,23 @@ test('manifest declares the eight model tools', () => {
 
 test('config schema uses the current model fields only', () => {
   const props = manifest.configSchema.properties;
-  for (const key of ['persona', 'dynamics', 'sleepinessCfg', 'irritationCfg']) {
+  for (const key of ['personality', 'dynamics', 'affect', 'sleep', 'friction']) {
     assert.ok(props[key], `missing ${key}`);
   }
-  assert.deepEqual(props.persona.enum, ['balanced', 'sanguine', 'melancholic', 'choleric', 'phlegmatic']);
-  assert.equal(props.persona.default, 'balanced');
-  for (const gone of ['emotions', 'disgustCfg']) {
+  // Big Five profiles, not the four humours.
+  const profile = props.personality.oneOf[0];
+  assert.deepEqual(profile.enum, ['balanced', 'resilient', 'reactive', 'steady', 'sensitive']);
+  assert.equal(profile.default, 'balanced');
+  assert.ok(props.personality.oneOf[1].$ref, 'personality also accepts a Big Five vector');
+  for (const gone of ['persona', 'affectCfg', 'sleepinessCfg', 'irritationCfg', 'emotions', 'disgustCfg']) {
     assert.equal(props[gone], undefined, `${gone} must be removed`);
   }
-  for (const field of ['circadianAmplitude', 'circadianPeakHour', 'baselinePressureRate']) {
-    assert.ok(props.sleepinessCfg.properties[field], `sleepinessCfg.${field} missing`);
+  for (const field of ['tauWake', 'tauSleep', 'circadianAmplitude', 'alertPeakHour', 'fatigueRates']) {
+    assert.ok(props.sleep.properties[field], `sleep.${field} missing`);
   }
-  assert.ok(props.irritationCfg.properties.halfLifeHours);
+  assert.ok(props.friction.properties.halfLifeHours);
+  assert.ok(props.affect.properties.driftPerHour);
+  assert.ok(props.affect.properties.driftGain);
 });
 
 test('emotion keys are the Plutchik eight in both dynamics and emotionDelta', () => {
@@ -59,7 +64,7 @@ test('no retired emotion ids survive in the manifest', () => {
 });
 
 test('package version and manifest identity are aligned', () => {
-  assert.match(pkg.version, /^1\.\d+\.\d+$/);
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
   assert.equal(manifest.id, 'psyche-flow');
   assert.ok(pkg.files.includes('openclaw.plugin.json'));
   assert.ok(pkg.files.includes('README.md'));

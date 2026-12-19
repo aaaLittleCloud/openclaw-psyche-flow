@@ -1,31 +1,25 @@
 /**
- * PsycheFlow 1.1 — shared step() environment builder.
+ * PsycheFlow 4.0 — shared per-turn context.
  *
- * The hooks, commands and tools all need the same six fields for one moment and one agent. Building them
- * here keeps schedule lookup, local-hour conversion and slot-rate selection in one place; every caller
- * then passes the resulting env to the same step() operator.
+ * The old job was to build the model step() env. That env is gone: state advance
+ * now lives entirely in the bridge facade. This module keeps ONLY the two host
+ * concepts the facade needs — local clock hour (timezone) and the active
+ * schedule item (for rendering gains and sleep-mode translation).
  */
 import type { ResolvedConfig } from './config.js';
 import { currentActivity, localHourInZone, type CurrentActivity } from './schedule.js';
-import type { StepConfig } from './model/step.js';
 import type { ScheduleItem } from './types.js';
 
-export interface StepContext {
-  env: StepConfig;
+export interface TurnContext {
+  localHour: number;
   activity: CurrentActivity;
 }
 
-/** Build the step() env for `now` from effective config plus this agent's own schedule items. */
-export function stepContext(cfg: ResolvedConfig, now: number, agentSchedule: ScheduleItem[] = []): StepContext {
+/** Build the facade context for `now` from effective config plus this agent's schedule. */
+export function stepContext(cfg: ResolvedConfig, now: number, agentSchedule: ScheduleItem[] = []): TurnContext {
   const activity = currentActivity([...cfg.scheduleItems, ...agentSchedule], now, cfg.timezone);
   return {
     activity,
-    env: {
-      dynamics: cfg.dynamics,
-      sleepinessCfg: cfg.sleepinessCfg,
-      irritationCfg: cfg.irritationCfg,
-      slotRate: activity.kind === 'item' ? (activity.item.sleepinessRate ?? 0) : null,
-      localHour: localHourInZone(now, cfg.timezone),
-    },
+    localHour: localHourInZone(now, cfg.timezone),
   };
 }

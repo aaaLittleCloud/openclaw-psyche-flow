@@ -1,22 +1,22 @@
 /**
- * PsycheFlow 1.0 — user-facing /psyche command.
+ * PsycheFlow 4.0 — user-facing /psyche command (read-only views).
  *
  *   /psyche                 → concise status
  *   /psyche verbose         → detailed state (read-only; no event roll, no state write)
- *   /psyche mood            → emotion shares + sleepiness + friction
+ *   /psyche mood            → emotion intensities + sleepiness + friction
  *   /psyche mood reset      → reset this agent's state to template defaults
  *   /psyche schedule        → today's schedule
  *   /psyche help            → command list
  *
- * Views settle time through the same step() operator used by the hooks (pure snapshot, never persisted).
- * Gated by the same whitelist as tools.
+ * Views settle time through the SAME facade the hooks use (pure snapshot, never
+ * persisted). Intensities come from CoreOutput — never re-derived from logits.
  */
 import { authorizeTool, type AgentContextLike } from './whitelist.js';
 import { INJECTION_LIMITS, resolveForAgent, type ResolvedConfig } from './config.js';
 import { resetCore } from './state.js';
-import { step } from './model/step.js';
+import { advance, emptyBridgeRuntime } from './bridge/index.js';
 import { stepContext } from './step-context.js';
-import { EMOTION_IDS, sharesOf } from './model/emotions.js';
+import { EMOTION_IDS as EMOTION_ID_ARRAY } from './core/index.js';
 import { formatItem, formatScheduleText, upcoming, type CurrentActivity } from './schedule.js';
 import { energyLine, moodPhrase } from './injection.js';
 import type { AgentState } from './types.js';
@@ -37,29 +37,34 @@ const HELP = [
   '/psyche — inspect your inner state',
   '  /psyche             concise status',
   '  /psyche verbose     detailed state (read-only)',
-  '  /psyche mood        emotion shares + sleepiness + friction',
+  '  /psyche mood        emotion intensities + sleepiness + friction',
   '  /psyche mood reset  reset state to template defaults',
   '  /psyche schedule    today’s schedule',
 ].join('\n');
 
 interface Snapshot {
   cfg: ResolvedConfig;
+  intensities: Record<string, number>;
   logits: Record<string, number>;
-  shares: Record<string, number>;
+  slow: Record<string, number>;
   sleepiness: number;
   S: number;
-  irritation: number;
+  friction: number;
   act: CurrentActivity;
 }
 
-/** Pure read snapshot: step() advances time for the view only; nothing is persisted or rolled. */
+/** Pure read snapshot: facade advances time for the view only; nothing persisted. */
 function snapshot(state: AgentState, config: ResolvedConfig, now: number): Snapshot {
   const cfg = resolveForAgent(config, state.overrides);
-  const { env, activity: act } = stepContext(cfg, now, state.scheduleItems);
-  const result = step(state.core, now, env);
+  const { localHour, activity: act } = stepContext(cfg, now, state.scheduleItems);
+  const r = advance({
+    core: state.core, runtime: state.bridge ?? emptyBridgeRuntime(),
+    config: cfg.core, inputs: [], now, localHour,
+  });
+  const out = r.output.core;
   return {
-    cfg, logits: result.state.logits, shares: sharesOf(result.state.logits), sleepiness: result.sleepiness,
-    S: result.state.S, irritation: result.state.irritation, act,
+    cfg, intensities: out.intensities, logits: out.state.logits, slow: out.state.slow,
+    sleepiness: r.output.displaySleepiness, S: out.state.S, friction: out.state.friction, act,
   };
 }
 const whitelistLabel = (c: ResolvedConfig): string =>
@@ -76,9 +81,9 @@ function renderStatus(state: AgentState, config: ResolvedConfig, now: number): s
   return [
     'PsycheFlow status:',
     `  agent: ${state.agentId} · whitelist: ${whitelistLabel(config)} · timezone: ${s.cfg.timezone}`,
-    `  mood: ${moodPhrase(s.logits)}`,
+    `  mood: ${moodPhrase(s.intensities)}`,
     `  sleepiness: ${s.sleepiness.toFixed(2)}/100 (S ${s.S.toFixed(1)} + circadian) · ${energyLine(s.sleepiness)}`,
-    `  friction: ${s.irritation.toFixed(1)}/100`,
+    `  friction: ${s.friction.toFixed(1)}/100`,
     `  activity: ${s.act.kind === 'item' ? formatItem(s.act.item) : 'free time now'}`,
     `  schedule: ${config.scheduleItems.length} global + ${state.scheduleItems.length} agent · events: ${s.cfg.randomEventsEnabled ? 'on' : 'off'} (${s.cfg.randomEvents.length})${nextText}`,
     '  Details: /psyche verbose · /psyche help',
@@ -88,8 +93,8 @@ function renderStatus(state: AgentState, config: ResolvedConfig, now: number): s
 function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): string {
   const s = snapshot(state, config, now);
   const iso = (t: number) => (Number.isFinite(t) ? new Date(t).toISOString() : '—');
-  const emotionLines = EMOTION_IDS.map((id) =>
-    `  ${id.padEnd(12)} logit ${state.core.logits[id].toFixed(4)}   display ${String(Math.round((s.shares[id] ?? 0) * 100)).padStart(3)}%`);
+  const emotionLines = EMOTION_ID_ARRAY.map((id) =>
+    `  ${id.padEnd(12)} intensity ${String(Math.round((s.intensities[id] ?? 0) * 100)).padStart(3)}%   logit ${s.logits[id].toFixed(4)}   slow ${s.slow[id].toFixed(4)}`);
   const effects = state.activeEffects.filter((e) => Number.isFinite(e.endsAt) && e.endsAt > now);
   const effectLines = effects.length > 0
     ? effects.map((e) => `  - ${e.name}: ${e.text} (until ${iso(e.endsAt)})`) : ['  none'];
@@ -103,13 +108,13 @@ function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): 
     `PsycheFlow — detailed state (${iso(now)})`,
     `  agent: ${state.agentId} · whitelist: ${whitelistLabel(config)} · allSessions: ${config.allSessions}`,
     '',
-    'Emotions (Plutchik logits → display):',
+    'Emotions (independent intensity · logit · slow phase):',
     ...emotionLines,
     '',
     'Sleepiness (two-process):',
     `  displayed: ${s.sleepiness.toFixed(2)}/100 · homeostatic S: ${s.S.toFixed(2)} · circadian included`,
     '',
-    `Friction: ${s.irritation.toFixed(2)}/100`,
+    `Friction: ${s.friction.toFixed(2)}/100`,
     '',
     'Activity:',
     `  now: ${s.act.kind === 'item' ? formatItem(s.act.item) : 'free time now'}`,
@@ -121,7 +126,7 @@ function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): 
     `Events: ${s.cfg.randomEventsEnabled ? 'on' : 'off'} (${s.cfg.randomEvents.length}):`,
     ...eventLines,
     '',
-    'Config (resolved):',
+    `Config (resolved):`,
     `  timezone: ${s.cfg.timezone} · injection: ${config.injectionMode} (${INJECTION_LIMITS[config.injectionMode]} chars) · refreshMinutes: ${s.cfg.refreshMinutes} · voice: ${s.cfg.voiceOutput ? 'on' : 'off'} · stickers: ${s.cfg.stickersOutput ? 'on' : 'off'}`,
     `  agent overrides: ${overrideKeys.length > 0 ? overrideKeys.join(', ') : 'none'}`,
     '',
@@ -132,16 +137,16 @@ function renderVerbose(state: AgentState, config: ResolvedConfig, now: number): 
 
 function renderMood(state: AgentState, config: ResolvedConfig, now: number): string {
   const s = snapshot(state, config, now);
-  const lines = EMOTION_IDS
-    .map((id) => ({ id, share: s.shares[id] ?? 0 }))
-    .sort((a, b) => b.share - a.share)
-    .map((e) => `  ${e.id.padEnd(12)} ${String(Math.round(e.share * 100)).padStart(3)}%`);
+  const lines = EMOTION_ID_ARRAY
+    .map((id) => ({ id, intensity: s.intensities[id] ?? 0 }))
+    .sort((a, b) => b.intensity - a.intensity)
+    .map((e) => `  ${e.id.padEnd(12)} ${String(Math.round(e.intensity * 100)).padStart(3)}%`);
   return [
     'Mood (current):',
     ...lines,
     '',
     `Sleepiness: ${s.sleepiness.toFixed(2)} / 100`,
-    `Friction: ${s.irritation.toFixed(2)} / 100`,
+    `Friction: ${s.friction.toFixed(2)} / 100`,
   ].join('\n');
 }
 

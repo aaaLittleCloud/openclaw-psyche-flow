@@ -41,13 +41,13 @@ export const BEHAVIOR: Readonly<Record<InjectionMode, string>> = Object.freeze({
 
 /** Tool descriptions (model-facing) — imported by tools.ts. */
 export const TOOL_DESCRIPTIONS = Object.freeze({
-  feel: 'Report a real mood change. Call in the same turn as the change, alongside other tools. deltas: changed emotions only (≤3 keys, −1..1, + = stronger); each automatically eases its opposite (joy↔sadness, trust↔disgust, fear↔anger, surprise↔anticipation). No calm key. Friction from output accrues on its own — never report it here.',
+  feel: 'Report a real mood change. Call in the same turn as the change, alongside other tools. deltas: changed emotions only (≤3 keys, −1..1, + = stronger). The eight emotions are independent intensities on an affect wheel; a rise naturally eases its opposite and lifts neighbours. No calm key. Friction from output accrues on its own — never report it here.',
   scheduleSet: 'Add / update / remove routine schedule entries. While an entry is active it drives the homeostatic sleep pressure rate and scales voice/sticker tendency. A rate of 0 holds; negative recovers toward wakefulness; positive builds pressure.',
   scheduleQuery: 'Inspect the current schedule by range (today / tomorrow / week / all) and scope (agent / global).',
   eventSet: 'Add / update / remove cron random events. A matching minute rolls once; a hit applies its emotion and sleepiness deltas and shows its text for the effect duration.',
   eventQuery: 'Inspect random events and the on/off switch.',
-  configSet: 'Change settings. Use scope=global for shared defaults, scope=agent for this agent only. Set persona to one of balanced, sanguine, melancholic, choleric, phlegmatic to load a complete temperament; individual dynamics/sleepinessCfg/irritationCfg fields in the same call override it. Effective values are shown by config_query; conflicts with admin-set fields are reported, never silently applied.',
-  configQuery: 'Inspect effective settings: persona, emotion baselines and half-lives, sleepiness rates and circadian parameters, friction rates, random events, voice/sticker output, whitelist and any config conflicts.',
+  configSet: 'Change settings. Use scope=global for shared defaults, scope=agent for this agent only. Set personality to a Big Five profile (balanced, resilient, reactive, steady, sensitive) or a five-dimension vector; individual dynamics/affect/sleep/friction fields in the same call override it. To change your mood, call psyche_feel — state cannot be written directly here. Effective values are shown by config_query.',
+  configQuery: 'Inspect effective settings: Big Five personality, emotion baselines and half-lives, affect dynamics, two-process sleep parameters, friction rates, random events, voice/sticker output and whitelist.',
   stateReset: "Reset this agent's dynamic state or a named subsystem to template defaults.",
 });
 

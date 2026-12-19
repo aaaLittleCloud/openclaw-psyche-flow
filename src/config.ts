@@ -1,17 +1,22 @@
 /**
- * PsycheFlow 1.0 — global config resolution.
+ * PsycheFlow 1.0 — host config resolution.
  *
- * Config has one source: the host's pluginConfig, optionally overridden by a persisted template written
- * through psyche_config_set(scope=global). Every effective value is readable via config_query and conflicts
- * are reported explicitly. Never throws; all values sanitized/clamped.
+ * ALL model parameters now live in one CoreConfig produced by the scientific
+ * core. The host keeps only its own concerns (whitelist, timezone, schedule,
+ * events, rendering switches, idempotency). Legacy stored field names
+ * (persona/affectCfg/sleepinessCfg/irritationCfg) are RENAMED at this boundary
+ * into the core names (personality/affect/sleep/friction); no old mathematics is
+ * retained anywhere. Every value is sanitized by the core's own sanitizers.
  */
-import { deepFreeze, num } from './utils.js';
-import { sanitizeDynamics, type EmotionDynamicsMap } from './model/emotions.js';
-import { sanitizeSleepinessCfg, type SleepinessCfg } from './model/sleepiness.js';
-import { sanitizeIrritationCfg, type IrritationCfg } from './model/irritation.js';
-import { sanitizeScheduleItems, isValidTimezone, type ScheduleItem } from './schedule.js';
+import {
+  coreConfigFor, mergeCoreConfig, profileLine,
+  type CoreConfig,
+} from './core/index.js';
+import {
+  sanitizeScheduleItems, isValidTimezone, type ScheduleItem,
+} from './schedule.js';
 import { sanitizeEvents, ensureEventIds, type RandomEvent } from './events.js';
-import { expandPersona, readPersona, type PersonaId } from './model/personas.js';
+import { deepFreeze, num } from './utils.js';
 
 export const MAX_WHITELIST = 10;
 
@@ -35,9 +40,6 @@ export const DEFAULTS = deepFreeze({
   whitelist: [] as string[],
   injectionMode: 'standard' as InjectionMode,
   refreshMinutes: 5,
-  dynamics: {} as EmotionDynamicsMap,
-  sleepinessCfg: {} as SleepinessCfg,
-  irritationCfg: {} as IrritationCfg,
   initialSleepiness: 0,
   randomEventsEnabled: true,
   randomEvents: [
@@ -61,7 +63,6 @@ export const DEFAULTS = deepFreeze({
 });
 
 export interface ResolvedConfig {
-  persona: PersonaId | null;
   allSessions: boolean;
   voiceOutput: boolean;
   stickersOutput: boolean;
@@ -69,18 +70,29 @@ export interface ResolvedConfig {
   timezone: string;
   injectionMode: InjectionMode;
   refreshMinutes: number;
-  dynamics: EmotionDynamicsMap;
-  sleepinessCfg: SleepinessCfg;
-  irritationCfg: IrritationCfg;
   initialSleepiness: number;
   scheduleItems: ScheduleItem[];
   randomEventsEnabled: boolean;
   randomEvents: RandomEvent[];
+  /** The ONE scientific configuration object; no parallel model fields. */
+  core: CoreConfig;
+}
+
+/** Rename legacy host field names into the core's names at the boundary. */
+function coreInput(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    personality: raw.personality ?? raw.persona,
+    dynamics: raw.dynamics,
+    affect: raw.affect ?? raw.affectCfg,
+    sleep: raw.sleep ?? raw.sleepinessCfg,
+    friction: raw.friction ?? raw.irritationCfg,
+  };
 }
 
 export function resolveConfig(raw: unknown): ResolvedConfig {
-  const unexpanded = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
-  const r = expandPersona(unexpanded);
+  const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
+  const base = coreConfigFor(r.personality ?? r.persona);
+  const core = mergeCoreConfig(base, coreInput(r));
   const whitelist = Array.isArray(r.whitelist)
     ? [...new Set(r.whitelist
       .filter((item): item is string => typeof item === 'string')
@@ -91,7 +103,6 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     ? sanitizeEvents(ensureEventIds(r.randomEvents))
     : sanitizeEvents(DEFAULTS.randomEvents);
   return {
-    persona: readPersona(unexpanded.persona) ?? null,
     allSessions: typeof r.allSessions === 'boolean' ? r.allSessions : DEFAULTS.allSessions,
     voiceOutput: typeof r.voiceOutput === 'boolean' ? r.voiceOutput : DEFAULTS.voiceOutput,
     stickersOutput: typeof r.stickersOutput === 'boolean' ? r.stickersOutput : DEFAULTS.stickersOutput,
@@ -99,27 +110,25 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     timezone: isValidTimezone(r.timezone) ? String(r.timezone).trim() : systemTimezone(),
     injectionMode: parseInjectionMode(r.injectionMode),
     refreshMinutes: Math.round(num(r.refreshMinutes, DEFAULTS.refreshMinutes, 1, 60)),
-    dynamics: sanitizeDynamics(r.dynamics ?? DEFAULTS.dynamics),
-    sleepinessCfg: sanitizeSleepinessCfg(r.sleepinessCfg),
-    irritationCfg: sanitizeIrritationCfg(r.irritationCfg),
     initialSleepiness: Math.round(num(r.initialSleepiness, DEFAULTS.initialSleepiness, 0, 100)),
     scheduleItems: sanitizeScheduleItems(r.scheduleItems),
     randomEventsEnabled: typeof r.randomEventsEnabled === 'boolean' ? r.randomEventsEnabled : DEFAULTS.randomEventsEnabled,
     randomEvents,
+    core,
   };
 }
 
 /** Merge per-agent overrides over global config → effective config for one agent. */
 export function resolveForAgent(global: ResolvedConfig, overrides: unknown): ResolvedConfig {
-  const rawOverrides = (overrides && typeof overrides === 'object' && !Array.isArray(overrides))
+  const o = (overrides && typeof overrides === 'object' && !Array.isArray(overrides))
     ? overrides as Record<string, unknown> : {};
-  const o = expandPersona(rawOverrides);
+  const touched = Object.keys(coreInput(o)).some((k) => (o as Record<string, unknown>)[k] !== undefined);
+  const core = touched
+    ? mergeCoreConfig(global.core, coreInput({ ...global.core, ...o }))
+    : global.core;
   return {
     ...global,
-    persona: readPersona(rawOverrides.persona) ?? global.persona,
-    dynamics: o.dynamics !== undefined ? sanitizeDynamics(o.dynamics) : global.dynamics,
-    sleepinessCfg: o.sleepinessCfg !== undefined ? sanitizeSleepinessCfg(o.sleepinessCfg) : global.sleepinessCfg,
-    irritationCfg: o.irritationCfg !== undefined ? sanitizeIrritationCfg(o.irritationCfg) : global.irritationCfg,
+    core,
     timezone: typeof o.timezone === 'string' && isValidTimezone(o.timezone) ? o.timezone : global.timezone,
     refreshMinutes: o.refreshMinutes !== undefined ? Math.round(num(o.refreshMinutes, global.refreshMinutes, 1, 60)) : global.refreshMinutes,
     randomEventsEnabled: typeof o.randomEventsEnabled === 'boolean' ? o.randomEventsEnabled : global.randomEventsEnabled,
@@ -134,3 +143,6 @@ export function resolveForAgent(global: ResolvedConfig, overrides: unknown): Res
     scheduleItems: global.scheduleItems,
   };
 }
+
+/** One-line personality report (Big Five), for config_query. */
+export const personaLine = (input: unknown): string => profileLine(input);

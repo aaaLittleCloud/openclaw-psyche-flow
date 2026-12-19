@@ -13,7 +13,7 @@
 import crypto from 'node:crypto';
 import { clamp, num, sanitizeInlineText } from './utils.js';
 import { timeInZone } from './schedule.js';
-import { EMOTION_IDS } from './model/emotions.js';
+import { EMOTION_IDS } from './core/index.js';
 import type { RandomEvent, RandomEventsConfigLike, AgentState, EmotionDelta, ActiveEffect } from './types.js';
 
 /** Sanitize an event's emotion delta: keep finite values for the eight Plutchik ids, clamp each to −1..1. */
@@ -399,10 +399,10 @@ function cloneRecords(state: AgentState): { effects: ActiveEffect[]; hits: Recor
  * cooldown/miss does not block the rest).
  * Effect lifetime = min(durationMinutes (≤1 day), until the next roll): when this round casts any
  * die (a cron match that actually consumes its minute and passes cooldown, hit or miss), every
- * effect that was active before this round is ended at `to`; the caller's expireEvents then drops
+ * effect that was active before this round is ended at `to`; the caller's expireEffects then drops
  * it. Effects fired in this round are unaffected and keep their full duration. An event's text stays
  * visible until a later roll decides the next state; the one-day cap bounds how long it can persist.
- * Returns a RollResult for the caller to fold into step(); never mutates state.
+ * Returns a RollResult for the caller to translate into facade inputs; never mutates state.
  */
 export function rollEvents(state: AgentState, config: RandomEventsConfigLike, now: unknown, timezone: unknown): RollResult {
   const cfg = (config && typeof config === 'object' && !Array.isArray(config)) ? config as Record<string, unknown> : {};
@@ -470,7 +470,7 @@ export function rollEvents(state: AgentState, config: RandomEventsConfigLike, no
       if (Number.isFinite(eff.endsAt) && eff.endsAt > to) eff.endsAt = to;
     }
   }
-  // Newly fired effects are appended after the retired ones; expireEvents drops the retired ones.
+  // Newly fired effects are appended after the retired ones; expireEffects drops the retired ones.
   for (const f of fired) rec.effects.push(f.effect);
   return { fired, activeEffects: rec.effects, eventLastHit: rec.hits, eventLastMinute: rec.minutes };
 }

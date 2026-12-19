@@ -5,12 +5,11 @@
  * config overrides, schedule, events and idempotency records sit beside it. Every field has a sanitizer
  * in state.ts; reads never trust the store.
  */
-import type { EmotionId, EmotionVector, EmotionDynamicsMap } from './model/emotions.js';
-import type { SleepinessCfg, OutputCounts } from './model/sleepiness.js';
-import type { IrritationCfg } from './model/irritation.js';
-import type { PersonaId } from './model/personas.js';
+import type { EmotionId, CoreState } from './core/index.js';
+import type { BridgeRuntimeState } from './bridge/index.js';
 
-export type { EmotionId, EmotionVector, EmotionDynamicsMap, SleepinessCfg, IrritationCfg, OutputCounts, PersonaId };
+export type { EmotionId };
+export type { CoreState, BridgeRuntimeState };
 
 /** A one-shot mood delta from psyche_feel or a random event: −1..1 on any of the eight emotions. */
 export type EmotionDelta = Partial<Record<EmotionId, number>>;
@@ -55,12 +54,17 @@ export interface ActiveEffect {
   endsAt: number;
 }
 
-/** Per-agent config overrides; unset fields fall back to global config. */
+/**
+ * Per-agent config overrides; unset fields fall back to global config.
+ * Model fields carry the CORE's names (personality / affect / sleep / friction);
+ * the old persona / affectCfg / sleepinessCfg / irritationCfg names are gone.
+ */
 export interface AgentOverrides {
-  persona?: PersonaId;
-  dynamics?: EmotionDynamicsMap;
-  sleepinessCfg?: SleepinessCfg;
-  irritationCfg?: IrritationCfg;
+  personality?: unknown;
+  dynamics?: unknown;
+  affect?: unknown;
+  sleep?: unknown;
+  friction?: unknown;
   timezone?: string;
   refreshMinutes?: number;
   randomEvents?: RandomEvent[];
@@ -75,18 +79,17 @@ export interface RandomEventsConfigLike {
   randomEvents?: unknown;
 }
 
-/** Persisted agent state. `core` is the dynamic model; the rest is config and runtime bookkeeping. */
+/**
+ * Persisted agent state, version 4.
+ * `core` is the scientific CoreState (no host vocabulary); `bridge` holds the
+ * adapter's runtime (circadian phase + habituation). v2/v3 records are migrated
+ * by the core sanitizer on read — no parallel translation layer is kept.
+ */
 export interface AgentState {
-  version: 2;
+  version: 4;
   agentId: string;
-  core: {
-    logits: EmotionVector;
-    S: number;
-    irritation: number;
-    updatedAt: number;
-    sleepinessAt: number;
-    irritationAt: number;
-  };
+  core: CoreState;
+  bridge: BridgeRuntimeState;
   /** Recent runIds for agent_end idempotency (persisted, bounded FIFO). */
   recentRuns: string[];
   activeEffects: ActiveEffect[];

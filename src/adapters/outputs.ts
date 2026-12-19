@@ -5,7 +5,11 @@
  * OutputCounts. The registry tries adapters in order and, per message, uses the first one that recognizes
  * it — adding a host means adding one adapter, not editing core logic.
  */
-import { ZERO_COUNTS, type OutputCounts } from '../model/sleepiness.js';
+import type { OutputCounts } from '../core/index.js';
+
+const ZERO_COUNTS: Readonly<OutputCounts> = Object.freeze({
+  textLength: 0, voiceChars: 0, stickerCount: 0, mediaCount: 0,
+});
 
 export interface OutputAdapter {
   /** Unique name, reported by config_query. */

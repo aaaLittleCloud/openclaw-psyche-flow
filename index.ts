@@ -5,7 +5,9 @@ import {
   TemplateStore, ScheduleStore, templateFromConfig, scheduleFromConfig, mergeTemplateConfig,
 } from "./src/template.js";
 import { authorizeInjection, type AgentContextLike } from "./src/whitelist.js";
-import { step } from "./src/model/step.js";
+import {
+  advance, emptyBridgeRuntime, type PsycheInput,
+} from "./src/bridge/index.js";
 import { stepContext } from "./src/step-context.js";
 import { extractOutputs } from "./src/adapters/outputs.js";
 import { rollEvents, expireEffects } from "./src/events.js";
@@ -23,7 +25,7 @@ const SHUTDOWN_FLUSH_MS = 8000;
 export default definePluginEntry({
   id: "psyche-flow",
   name: "PsycheFlow",
-  description: "Living inner state for OpenClaw agents: Plutchik emotions, two-process sleepiness, friction, a schedule and cron events.",
+  description: "Living inner state for OpenClaw agents: Plutchik emotions, two-process sleepiness, friction, a schedule and cron events, injected each turn and driven by eight model tools.",
   register(api) {
     const log = createLog(api.logger);
     try {
@@ -64,7 +66,7 @@ export default definePluginEntry({
         return templateReady;
       };
 
-      // before_prompt_build: advance time + roll events through the one step() operator, then pure render.
+      // before_prompt_build: roll events -> translate to PsycheInput[] -> ONE facade step -> pure render.
       api.on("before_prompt_build", async (_event, ctx) => {
         await ensureTemplateReady();
         const decision = authorizeInjection({
@@ -79,30 +81,48 @@ export default definePluginEntry({
           const view = await store.withAgentLock(key, async () => {
             const base = await store.get(key);
             const cfg = resolveForAgent(config, base.overrides);
-            const { env } = stepContext(cfg, now, base.scheduleItems);
+            const { localHour, activity } = stepContext(cfg, now, base.scheduleItems);
 
-            // Events decide WHAT fired (pure); step() decides HOW state changes.
+            // Events decide WHAT fired (pure); the facade decides HOW state changes.
             const roll = rollEvents(base, cfg, now, cfg.timezone);
-            const rolled: AgentState = {
+            const inputs: PsycheInput[] = [];
+            for (const f of roll.fired) {
+              if (f.emotionDelta && Object.keys(f.emotionDelta).length > 0) {
+                inputs.push({ kind: 'affectDelta', at: now, deltas: f.emotionDelta, source: 'cron' });
+              }
+              if (Number(f.sleepinessDelta) !== 0) {
+                // Negative sleepinessDelta = recovery -> mapped to a wake zeitgeber's opposite;
+                // positive = pressure dose. Doses are non-negative in the core, so sign selects mode.
+                if (f.sleepinessDelta < 0) {
+                  inputs.push({ kind: 'zeitgeber', at: now, type: 'wake', intensity: Math.min(1, -f.sleepinessDelta / 25) });
+                } else {
+                  inputs.push({ kind: 'dose', at: now, sleep: f.sleepinessDelta });
+                }
+              }
+            }
+            // Schedule sleep slot -> sleepTarget mode (drift-before law), via a mode-only zeitgeber.
+            if (activity.kind === 'item' && activity.item.title.toLowerCase().includes('sleep')) {
+              inputs.push({ kind: 'zeitgeber', at: now, type: 'sleep', intensity: 1 });
+            }
+
+            const result = advance({
+              core: base.core, runtime: base.bridge ?? emptyBridgeRuntime(),
+              config: cfg.core, inputs, now, localHour,
+            });
+            const next: AgentState = {
               ...base,
               activeEffects: expireEffects(roll.activeEffects, now),
               eventLastHit: roll.eventLastHit,
               eventLastMinute: roll.eventLastMinute,
+              core: result.core,
+              bridge: result.runtime,
             };
-            let result = step(rolled.core, now, env);
-            for (const f of roll.fired) {
-              result = step(result.state, now, env, {
-                mood: f.emotionDelta, sleepinessDelta: f.sleepinessDelta,
-              });
-            }
-            const next: AgentState = { ...rolled, core: result.state };
             await store.set(key, next);
-            return { state: next, cfg, result };
+            return { state: next, cfg, output: result.output };
           });
 
           const dynamic = renderInjection(
-            view.state, view.cfg, now,
-            view.result.state.logits, view.result.sleepiness, view.result.state.irritation,
+            view.state, view.cfg, now, view.output,
           );
           if (dynamic === "") {
             log.error(`before_prompt_build: guard exceeds the ${config.injectionMode} budget for agent ${key}`);
@@ -116,7 +136,7 @@ export default definePluginEntry({
         }
       });
 
-      // agent_end: durable, restart-safe idempotent output accrual through the same step().
+      // agent_end: durable, restart-safe idempotent output accrual through the facade.
       api.on("agent_end", async (event, ctx) => {
         await ensureTemplateReady();
         const decision = authorizeInjection({
@@ -140,9 +160,18 @@ export default definePluginEntry({
           const next = await store.withAgentLock(key, async () => {
             const base = await store.get(key);
             const cfg = resolveForAgent(config, base.overrides);
-            const { env } = stepContext(cfg, now, base.scheduleItems);
-            const result = step(base.core, now, env, { outputs });
-            return { ...base, core: result.state };
+            const { localHour } = stepContext(cfg, now, base.scheduleItems);
+            const result = advance({
+              core: base.core, runtime: base.bridge ?? emptyBridgeRuntime(),
+              config: cfg.core,
+              inputs: [{
+                kind: 'output', runId: String(runId ?? ''),
+                text: outputs.textLength, voice: outputs.voiceChars,
+                sticker: outputs.stickerCount, media: outputs.mediaCount,
+              }],
+              now, localHour,
+            });
+            return { ...base, core: result.core, bridge: result.runtime };
           });
           await store.commit(key, next);
           log.debug(`agent_end: fatigue and friction accrued for agent ${key}`);
@@ -168,7 +197,7 @@ export default definePluginEntry({
         { optional: false },
       );
       api.registerCommand(createPsycheCommand({ store, getConfig: () => config }) as never);
-      log.info("registration complete: 1.0 single-step engine, tools and /psyche ready");
+      log.info("registration complete: 4.0 bridge facade, tools and /psyche ready");
     } catch (error) {
       log.error(`registration failed; plugin stays dormant: ${errText(error)}`);
     }

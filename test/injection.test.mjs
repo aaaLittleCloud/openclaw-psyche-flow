@@ -4,8 +4,11 @@ import {
   FLOW_OPEN_TAG, FLOW_CLOSE_TAG, DATA_OPEN_TAG, DATA_CLOSE_TAG,
   buildInjection, energyIndex, moodLine, frictionLine, roundTime,
 } from '../src/injection.ts';
-import { applyMoodDeltas, neutralLogits } from '../src/model/emotions.ts';
 import { BEHAVIOR, DATA_GUARDS, ENERGY_LINES } from '../src/messages.ts';
+
+// moodLine now consumes the core's intensity vector directly — no logits, no re-derivation.
+const calmIntensities = {};
+const withJoy = (level) => ({ joy: level });
 
 test('energyIndex maps 0..100 to 10 tiers', () => {
   assert.equal(energyIndex(95), 0);
@@ -15,10 +18,14 @@ test('energyIndex maps 0..100 to 10 tiers', () => {
 });
 
 test('moodLine shows top emotions, hides calm percentage when none active', () => {
-  assert.match(moodLine(neutralLogits()), /calm/);
-  const l = applyMoodDeltas(neutralLogits(), { joy: 0.9 }, 3).logits;
+  assert.match(moodLine(calmIntensities), /calm/);
+  const l = withJoy(0.9);
   assert.match(moodLine(l), /Joy/);
   assert.doesNotMatch(moodLine(l), /Calm/);
+});
+
+test('moodLine ignores emotions below the display floor', () => {
+  assert.match(moodLine({ joy: 0.1 }), /calm/);
 });
 
 test('frictionLine: silent below threshold, escalating words', () => {

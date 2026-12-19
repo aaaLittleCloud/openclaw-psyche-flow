@@ -1,16 +1,18 @@
 /**
- * PsycheFlow 1.0 — agent state factory + shape sanitization.
+ * PsycheFlow 4.0 — agent state factory + shape sanitization.
  *
- * The persisted shape is version 2: dynamic model state lives in `core`, idempotency in `recentRuns`,
- * and per-agent config in `overrides`. Version-1 records have no `core` and are treated as fresh agents.
- * Never throws, never mutates input.
+ * The persisted shape is version 4: `core` is the scientific CoreState and
+ * `bridge` holds the adapter runtime (phase + habituation). Legacy v2/v3 records
+ * are migrated by the CORE's sanitizeState (irritation->friction, sleepinessAt->
+ * sleepAt, drift/slow defaults) — there is exactly ONE migration path. Never
+ * throws, never mutates input.
  */
 import crypto from 'node:crypto';
 import { sanitizeInlineText } from './utils.js';
-import { sanitizeCore, initialCore } from './model/step.js';
-import { sanitizeDynamics } from './model/emotions.js';
-import { sanitizeSleepinessCfg } from './model/sleepiness.js';
-import { sanitizeIrritationCfg } from './model/irritation.js';
+import {
+  toCoreState, initialCoreState, sanitizeBridgeRuntime, emptyBridgeRuntime,
+} from './bridge/index.js';
+import { coreConfigFor } from './core/index.js';
 import { sanitizeScheduleItems, isValidTimezone } from './schedule.js';
 import { sanitizeEvents } from './events.js';
 import type { ResolvedConfig } from './config.js';
@@ -19,13 +21,18 @@ import type { AgentState, AgentOverrides, ActiveEffect } from './types.js';
 /** Capped FIFO for persisted run-id dedup. */
 export const MAX_RECENT_RUNS = 256;
 
-/** Fresh state for a new agent: neutral logits, zero pressure, template's initial sleepiness. */
+/** Fresh state for a new agent: neutral core, empty bridge runtime, empty bookkeeping. */
 export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | null): AgentState {
-  const initialSleepiness = config ? config.initialSleepiness : 0;
+  const cfg = config?.core ?? coreConfigFor(undefined);
+  const core = initialCoreState(cfg, Date.now());
+  if (config && config.initialSleepiness > 0) {
+    core.S = Math.max(core.S, Math.min(100, config.initialSleepiness));
+  }
   return {
-    version: 2,
+    version: 4,
     agentId: String(agentId ?? ''),
-    core: initialCore(undefined, initialSleepiness),
+    core,
+    bridge: emptyBridgeRuntime(),
     recentRuns: [],
     activeEffects: [],
     eventLastHit: {},
@@ -38,9 +45,14 @@ export function defaultAgentState(agentId: unknown, config?: ResolvedConfig | nu
 function sanitizeOverrides(raw: unknown): AgentOverrides {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
   const o: AgentOverrides = {};
-  if (r.dynamics !== undefined) o.dynamics = sanitizeDynamics(r.dynamics);
-  if (r.sleepinessCfg !== undefined) o.sleepinessCfg = sanitizeSleepinessCfg(r.sleepinessCfg);
-  if (r.irritationCfg !== undefined) o.irritationCfg = sanitizeIrritationCfg(r.irritationCfg);
+  // Model overrides are validated by the core at resolve time; keep only plain shapes here.
+  for (const key of ['personality', 'dynamics', 'affect', 'sleep', 'friction'] as const) {
+    if (r[key] !== undefined && r[key] !== null && typeof r[key] === 'object' && !Array.isArray(r[key])) {
+      (o as Record<string, unknown>)[key] = r[key];
+    } else if (key === 'personality' && typeof r[key] === 'string') {
+      o.personality = r[key];
+    }
+  }
   if (r.timezone !== undefined && isValidTimezone(r.timezone)) o.timezone = String(r.timezone).trim();
   if (r.refreshMinutes !== undefined && Number.isFinite(Number(r.refreshMinutes))) {
     o.refreshMinutes = Math.round(Math.max(1, Math.min(60, Number(r.refreshMinutes))));
@@ -65,14 +77,13 @@ function sanitizeNumberMap(raw: unknown, cap: number): Record<string, number> {
   return out;
 }
 
-/** Sanitize any stored value into a complete v2 AgentState; records without a core start fresh. */
+/** Sanitize any stored value into a complete v4 AgentState; older cores migrate. */
 export function sanitizeAgentState(raw: unknown): AgentState {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
   const now = Date.now();
-  const fallback = defaultAgentState(r.agentId ?? '');
-  // Only version-2 records carry the 1.0 core; anything else is hydrated as a new agent.
-  const coreRaw = r.version === 2 && r.core ? r.core : undefined;
-  const core = sanitizeCore(coreRaw, fallback.core.logits);
+  const cfg = coreConfigFor(undefined);
+  const core = toCoreState(r.core, cfg, now);
+  const bridge = sanitizeBridgeRuntime(r.bridge ?? (r as Record<string, unknown>).psycheBridge);
 
   const effects: ActiveEffect[] = [];
   if (Array.isArray(r.activeEffects)) {
@@ -98,9 +109,10 @@ export function sanitizeAgentState(raw: unknown): AgentState {
   }
 
   return {
-    version: 2,
-    agentId: typeof r.agentId === 'string' ? r.agentId : fallback.agentId,
+    version: 4,
+    agentId: typeof r.agentId === 'string' ? r.agentId : '',
     core,
+    bridge,
     recentRuns,
     activeEffects: effects,
     eventLastHit: sanitizeNumberMap(r.eventLastHit, 200),
@@ -125,11 +137,13 @@ export function markRun(state: AgentState, runId: unknown): AgentState {
 
 /** Reset the dynamic core (used by psyche_state_reset). */
 export function resetCore(state: AgentState, config: ResolvedConfig, emotionOnly: boolean): AgentState {
-  const fresh = initialCore(undefined, config.initialSleepiness);
-  return {
-    ...state,
-    core: emotionOnly
-      ? { ...state.core, logits: fresh.logits, updatedAt: Date.now() }
-      : fresh,
-  };
+  const fresh = initialCoreState(config.core, Date.now());
+  if (config.initialSleepiness > 0) fresh.S = Math.max(fresh.S, Math.min(100, config.initialSleepiness));
+  if (emotionOnly) {
+    return {
+      ...state,
+      core: { ...state.core, logits: fresh.logits, slow: fresh.slow, drift: 0, affectAt: Date.now() },
+    };
+  }
+  return { ...state, core: fresh };
 }

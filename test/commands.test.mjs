@@ -4,7 +4,10 @@ import { createPsycheCommand } from '../src/commands.ts';
 import { AgentStateStore } from '../src/state-store.ts';
 import { resolveConfig } from '../src/config.ts';
 import { defaultAgentState } from '../src/state.ts';
-import { applyMoodDeltas } from '../src/model/emotions.ts';
+import { logit, EMOTION_IDS } from '../src/core/index.ts';
+
+// Mutate the core logit directly for a reset test (no old model helpers).
+const applyJoy = (logits) => ({ ...logits, joy: logit(0.9) });
 
 function memoryBackend(initial = new Map()) {
   return {
@@ -69,7 +72,7 @@ test('/psyche verbose shows logits and two-process sleepiness', async () => {
   const f = fixture();
   const text = (await invoke(f, 'verbose')).text;
   assert.match(text, /detailed state/);
-  assert.match(text, /Emotions \(Plutchik logits/);
+  assert.match(text, /Emotions \(independent intensity/);
   assert.match(text, /Sleepiness \(two-process\):/);
   assert.match(text, /homeostatic S/);
   assert.match(text, /Friction:/);
@@ -92,7 +95,7 @@ test('/psyche help and unknown arguments', async () => {
 test('/psyche mood reset clears the dynamic core', async () => {
   const f = fixture();
   const st = await f.store.get('main');
-  st.core.logits = applyMoodDeltas(st.core.logits, { joy: 1 }).logits;
+  st.core.logits = applyJoy(st.core.logits);
   st.core.S = 90;
   await f.store.set('main', st);
   const text = (await invoke(f, 'mood reset')).text;
